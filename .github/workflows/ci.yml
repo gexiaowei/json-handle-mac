@@ -78,3 +78,6 @@ jobs:
           name: cargo-lock
           path: src-tauri/Cargo.lock
           retention-days: 3
+      - if: steps.lock.outputs.drift == 'true'
+        name: Fail on Cargo.lock drift
+        run: exit 1
