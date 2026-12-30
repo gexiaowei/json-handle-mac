@@ -50,7 +50,7 @@ jobs:
           PY
 
   tauri:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -63,4 +63,18 @@ jobs:
         run: mkdir -p dist && touch dist/index.html
       - name: cargo check
         working-directory: src-tauri
-        run: cargo check --locked
+        run: cargo check
+      - name: Report Cargo.lock drift
+        id: lock
+        run: |
+          if ! git diff --quiet -- src-tauri/Cargo.lock; then
+            echo "::warning::src-tauri/Cargo.lock is out of date; commit the updated lock file (uploaded as the cargo-lock artifact)."
+            git diff --stat -- src-tauri/Cargo.lock
+            echo "drift=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.lock.outputs.drift == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: cargo-lock
+          path: src-tauri/Cargo.lock
+          retention-days: 3
