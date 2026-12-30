@@ -1,5 +1,5 @@
 {
-  "name": "json-handle-for-mac",
+  "name": "kakko",
   "private": true,
   "version": "0.1.10",
   "type": "module",
@@ -62,7 +62,7 @@
       "commitMessage": "chore: release v${version}"
     },
     "github": {
-      "release": true
+      "release": false
     },
     "npm": {
       "publish": false

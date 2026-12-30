@@ -17,10 +17,11 @@ interface GitHubRelease {
 }
 
 export const LATEST_RELEASE_API_URL =
-  "https://api.github.com/repos/gexiaowei/json-handle-mac/releases/latest";
+  "https://api.github.com/repos/gexiaowei/kakko/releases/latest";
 export const RELEASES_URL =
-  "https://github.com/gexiaowei/json-handle-mac/releases/latest";
-export const PROJECT_URL = "https://github.com/gexiaowei/json-handle-mac";
+  "https://github.com/gexiaowei/kakko/releases/latest";
+export const PROJECT_URL = "https://github.com/gexiaowei/kakko";
+export const WEBSITE_URL = "https://referenceerror.xyz/kakko/";
 
 function normalizeVersion(version: string): string {
   return version.trim().replace(/^v/i, "").split(/[+-]/)[0];

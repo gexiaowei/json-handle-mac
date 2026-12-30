@@ -127,7 +127,8 @@ export const translations = {
       "Compare current version against the latest GitHub Release.",
     aboutDesc:
       "A fast, lossless macOS JSON tool for formatting, validation, virtualized tree inspection, safe node editing, and type generation.",
-    projectPage: "Project Page",
+    website: "Website",
+    projectPage: "GitHub",
     releases: "Releases",
     unsavedTitle: "Unsaved changes",
     unsavedDesc:
@@ -233,7 +234,8 @@ export const translations = {
     updateDefaultMsg: "与 GitHub 最新 Release 版本进行对比。",
     aboutDesc:
       "面向 macOS 的高性能无损 JSON 工具，支持格式化、语法校验、虚拟化结构树检索、安全节点编辑与多语言类型生成。",
-    projectPage: "项目主页",
+    website: "官网",
+    projectPage: "GitHub",
     releases: "版本发布",
     unsavedTitle: "未保存的修改",
     unsavedDesc: "当前文档有未保存的更改，是否在继续前保存？",

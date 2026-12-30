@@ -1667,7 +1667,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "json-handle"
+name = "kakko"
 version = "0.1.7"
 dependencies = [
  "serde",
