@@ -1,706 +1,574 @@
-import {
-  startTransition,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import {
-  faCheckCircle,
-  faCircleXmark,
-  faCodeBranch,
-  faCopy,
-  faCompress,
-  faMagnifyingGlass,
-  faRotate,
-  faArrowUpRightFromSquare,
-  faWandMagicSparkles,
-} from "@fortawesome/free-solid-svg-icons";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import Prism from "prismjs";
-import "prismjs/components/prism-typescript";
-import "prismjs/components/prism-java";
-import "prismjs/components/prism-kotlin";
+import { AlertCircle, CheckCircle2, FileUp } from "lucide-react";
+import {
+  AboutDialog,
+  SettingsDialog,
+  TypeGeneratorDialog,
+  UnsavedChangesDialog,
+} from "@/components/Dialogs";
+import { EditorPane } from "@/components/EditorPane";
+import {
+  NodeContextMenu,
+  type ContextMenuTarget,
+} from "@/components/NodeContextMenu";
+import { Toolbar } from "@/components/Toolbar";
+import { TreePane } from "@/components/TreePane";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  getFileBaseName,
+  openFileFromBrowser,
+  saveFileToBrowser,
+  useDocument,
+} from "@/hooks/useDocument";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
+  INPUT_HISTORY_EVENT,
+  type InputHistoryAction,
+} from "@/hooks/useFieldHistory";
+import { useTheme, type ThemeMode } from "@/hooks/useTheme";
+import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import {
-  TreeView,
-  type TreeDataItem,
-  type TreeRenderItemParams,
-} from "@/components/ui/tree-view";
+  getInitialLocale,
+  persistLocale,
+  translations,
+  type Locale,
+} from "@/lib/i18n";
+import {
+  deleteJsonAtPath,
+  encodePathId,
+  formatJsonPath,
+  getJsonAtPath,
+  isAncestorOrSelfPath,
+  ROOT_PATH,
+  ROOT_PATH_ID,
+  setJsonAtPath,
+  type JsonPath,
+} from "@/lib/json-path";
+import {
+  parseLosslessJson,
+  stringifyLosslessJson,
+  type JsonValue,
+} from "@/lib/lossless-json";
+import { buildTreeModel, type JsonTreeNode } from "@/lib/tree-model";
 import { cn } from "@/lib/utils";
 
-type JsonValue =
-  | string
-  | number
-  | boolean
-  | null
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+const INDENT_STORAGE_KEY = "json-handle.indent";
+const SPLIT_STORAGE_KEY = "json-handle.split";
 
-type ParseState =
-  | { valid: true; value: JsonValue; error: null }
-  | { valid: false; value: null; error: string };
-
-type JsonTreeItem = TreeDataItem & {
-  path: string;
-  value: JsonValue;
-  label: string;
-  summary: string;
-};
-
-type SearchOptions = {
-  caseSensitive: boolean;
-  regex: boolean;
-};
-
-type SearchMatcher =
-  | {
-      active: false;
-      error: null;
-      matches: (text: string) => false;
-      ranges: (text: string) => [];
-    }
-  | {
-      active: true;
-      error: string | null;
-      matches: (text: string) => boolean;
-      ranges: (text: string) => Array<[number, number]>;
-    };
-
-type UpdateCheckState = {
-  status: "idle" | "checking" | "available" | "current" | "error";
-  currentVersion: string;
-  latestVersion: string | null;
-  releaseUrl: string;
-  checkedAt: string | null;
-  message: string;
-};
-
-type GitHubRelease = {
-  tag_name?: string;
-  html_url?: string;
-  name?: string;
-  published_at?: string;
-};
-
-const LATEST_RELEASE_API_URL =
-  "https://api.github.com/repos/gexiaowei/json-handle-mac/releases/latest";
-const RELEASES_URL =
-  "https://github.com/gexiaowei/json-handle-mac/releases/latest";
-const PROJECT_URL = "https://github.com/gexiaowei/json-handle-mac";
-
-const sampleJson = `{
-  "name": "JSON Handle",
-  "platform": "macOS",
-  "features": [
-    "Format and minify JSON",
-    "Validate parse errors",
-    "Open and save local files",
-    "Tree view with collapse controls"
-  ],
-  "meta": {
-    "author": "Tauri App",
-    "version": 1,
-    "active": true
-  }
-}`;
-
-function formatError(error: unknown) {
-  return error instanceof Error ? error.message : "Unknown parsing error";
-}
-
-function normalizeVersion(version: string) {
-  return version.trim().replace(/^v/i, "").split(/[+-]/)[0];
-}
-
-function compareVersions(left: string, right: string) {
-  const leftParts = normalizeVersion(left).split(".").map(Number);
-  const rightParts = normalizeVersion(right).split(".").map(Number);
-  const length = Math.max(leftParts.length, rightParts.length);
-
-  for (let index = 0; index < length; index += 1) {
-    const leftPart = Number.isFinite(leftParts[index]) ? leftParts[index] : 0;
-    const rightPart = Number.isFinite(rightParts[index])
-      ? rightParts[index]
-      : 0;
-
-    if (leftPart !== rightPart) {
-      return leftPart > rightPart ? 1 : -1;
-    }
-  }
-
-  return 0;
-}
-
-async function getCurrentAppVersion() {
-  if (!("__TAURI_INTERNALS__" in window)) {
-    return __APP_VERSION__;
-  }
-
-  const { getVersion } = await import("@tauri-apps/api/app");
-  return getVersion();
-}
-
-async function openExternalUrl(url: string) {
-  if ("__TAURI_INTERNALS__" in window) {
-    const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("open_external_url", { url });
-    return;
-  }
-
-  window.open(url, "_blank", "noopener,noreferrer");
-}
-
-function parseSource(source: string): ParseState {
-  if (!source.trim()) {
-    return {
-      valid: false,
-      value: null,
-      error: "Paste or open a JSON document to begin.",
-    };
-  }
-
+function readInitialIndent(): 2 | 4 {
   try {
-    return {
-      valid: true,
-      value: JSON.parse(source) as JsonValue,
-      error: null,
-    };
-  } catch (error) {
-    return {
-      valid: false,
-      value: null,
-      error: formatError(error),
-    };
+    const val = window.localStorage.getItem(INDENT_STORAGE_KEY);
+    if (val === "4") return 4;
+  } catch {
+    // ignore
   }
+  return 2;
 }
 
-function isJsonObject(value: JsonValue): value is Record<string, JsonValue> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function summarize(value: JsonValue) {
-  if (Array.isArray(value)) {
-    return `Array(${value.length})`;
-  }
-  if (value === null) {
-    return "null";
-  }
-  if (typeof value === "object") {
-    return `Object(${Object.keys(value).length})`;
-  }
-  return JSON.stringify(value);
-}
-
-function pathToSegments(path: string) {
-  if (path === "$") {
-    return [];
-  }
-  return path
-    .slice(2)
-    .split(".")
-    .flatMap((seg) => {
-      const parts: string[] = [];
-      let current = "";
-      for (let i = 0; i < seg.length; i += 1) {
-        const char = seg[i];
-        if (char === "[") {
-          if (current) {
-            parts.push(current);
-            current = "";
-          }
-          const close = seg.indexOf("]", i);
-          parts.push(seg.slice(i + 1, close));
-          i = close;
-        } else {
-          current += char;
-        }
-      }
-      if (current) {
-        parts.push(current);
-      }
-      return parts.filter(Boolean);
-    })
-    .filter(Boolean);
-}
-
-function setJsonAtPath(root: JsonValue, path: string, nextValue: JsonValue) {
-  if (path === "$") {
-    return nextValue;
-  }
-  const updated = root;
-  const segments = pathToSegments(path);
-  let cursor: JsonValue = updated;
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    const key = segments[i];
-    const index = Number(key);
-    if (Number.isNaN(index)) {
-      if (!isJsonObject(cursor)) {
-        return updated;
-      }
-      cursor = cursor[key];
-    } else {
-      if (!Array.isArray(cursor)) {
-        return updated;
-      }
-      cursor = cursor[index];
+function readInitialSplit(): number {
+  try {
+    const val = Number(window.localStorage.getItem(SPLIT_STORAGE_KEY));
+    if (Number.isFinite(val) && val >= 25 && val <= 75) {
+      return val;
     }
+  } catch {
+    // ignore
   }
-  const last = segments[segments.length - 1];
-  const lastIndex = Number(last);
-  if (Number.isNaN(lastIndex)) {
-    if (!isJsonObject(cursor)) {
-      return updated;
-    }
-    cursor[last] = nextValue;
-  } else {
-    if (!Array.isArray(cursor)) {
-      return updated;
-    }
-    cursor[lastIndex] = nextValue;
-  }
-  return updated as JsonValue;
+  return 48;
 }
 
-function deleteJsonAtPath(root: JsonValue, path: string) {
-  if (path === "$") {
-    return root;
-  }
-
-  const updated = root;
-  const segments = pathToSegments(path);
-  const parentSegments = segments.slice(0, -1);
-  const last = segments[segments.length - 1];
-  let cursor: JsonValue = updated;
-
-  for (const seg of parentSegments) {
-    const index = Number(seg);
-    if (Number.isNaN(index)) {
-      if (!isJsonObject(cursor)) {
-        return updated;
-      }
-      cursor = cursor[seg];
-    } else {
-      if (!Array.isArray(cursor)) {
-        return updated;
-      }
-      cursor = cursor[index];
-    }
-
-    if (cursor === undefined) {
-      return updated;
-    }
-  }
-
-  const lastIndex = Number(last);
-  if (Number.isNaN(lastIndex)) {
-    if (!isJsonObject(cursor)) {
-      return updated;
-    }
-    delete cursor[last];
-    return updated;
-  }
-
-  if (!Array.isArray(cursor)) {
-    return updated;
-  }
-
-  cursor.splice(lastIndex, 1);
-  return updated;
+function isMinifiedSource(text: string): boolean {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text.charCodeAt(start) <= 32) start += 1;
+  while (end > start && text.charCodeAt(end - 1) <= 32) end -= 1;
+  const nl = text.indexOf("\n", start);
+  return nl === -1 || nl >= end;
 }
 
-function getJsonAtPath(root: JsonValue, path: string): JsonValue | null {
-  if (path === "$") {
-    return root;
+function getSecondaryEditableTarget(
+  primaryEditor: HTMLTextAreaElement | null,
+): HTMLElement | null {
+  const active = document.activeElement;
+  if (!active || active === primaryEditor) {
+    return null;
   }
-  const segments = pathToSegments(path);
-  let cursor: JsonValue = root;
-  for (const seg of segments) {
-    const index = Number(seg);
-    if (Number.isNaN(index)) {
-      if (!isJsonObject(cursor)) {
-        return null;
-      }
-      cursor = cursor[seg];
-    } else {
-      if (!Array.isArray(cursor)) {
-        return null;
-      }
-      cursor = cursor[index];
-    }
-    if (cursor === undefined) {
-      return null;
-    }
+  if (
+    active instanceof HTMLInputElement ||
+    active instanceof HTMLTextAreaElement
+  ) {
+    return !active.readOnly && !active.disabled ? active : null;
   }
-  return cursor;
+  if (active instanceof HTMLElement && active.isContentEditable) {
+    return active;
+  }
+  return null;
 }
 
-function toTreeData(
-  value: JsonValue,
-  path = "$",
-  label = "root",
-): JsonTreeItem {
-  const item: JsonTreeItem = {
-    id: path,
-    name: label,
-    label,
-    path,
-    value,
-    summary: summarize(value),
-  };
-
-  if (Array.isArray(value)) {
-    item.children = value.map((child, index) =>
-      toTreeData(child, `${path}[${index}]`, `[${index}]`),
-    );
-  } else if (isJsonObject(value)) {
-    item.children = Object.entries(value).map(([key, child]) =>
-      toTreeData(child, `${path}.${key}`, key),
-    );
-  }
-
-  return item;
-}
-
-function createSearchMatcher(query: string, options: SearchOptions): SearchMatcher {
-  const pattern = query.trim();
-  if (!pattern) {
-    return {
-      active: false,
-      error: null,
-      matches: () => false,
-      ranges: () => [],
-    };
-  }
-
-  if (options.regex) {
-    let expression: RegExp;
-    try {
-      expression = new RegExp(pattern, options.caseSensitive ? "g" : "gi");
-    } catch (error) {
-      return {
-        active: true,
-        error: formatError(error),
-        matches: () => false,
-        ranges: () => [],
-      };
-    }
-
-    return {
-      active: true,
-      error: null,
-      matches: (text) => {
-        expression.lastIndex = 0;
-        return expression.test(text);
-      },
-      ranges: (text) => {
-        const ranges: Array<[number, number]> = [];
-        expression.lastIndex = 0;
-
-        for (let match = expression.exec(text); match; match = expression.exec(text)) {
-          const start = match.index;
-          const end = start + match[0].length;
-          if (end === start) {
-            expression.lastIndex += 1;
-            continue;
-          }
-          ranges.push([start, end]);
-        }
-
-        return ranges;
-      },
-    };
-  }
-
-  const needle = options.caseSensitive ? pattern : pattern.toLocaleLowerCase();
-
-  return {
-    active: true,
-    error: null,
-    matches: (text) => {
-      const haystack = options.caseSensitive ? text : text.toLocaleLowerCase();
-      return haystack.includes(needle);
-    },
-    ranges: (text) => {
-      const haystack = options.caseSensitive ? text : text.toLocaleLowerCase();
-      const ranges: Array<[number, number]> = [];
-      let cursor = 0;
-      let index = haystack.indexOf(needle, cursor);
-
-      while (index !== -1) {
-        const end = index + needle.length;
-        ranges.push([index, end]);
-        cursor = end;
-        index = haystack.indexOf(needle, cursor);
-      }
-
-      return ranges;
-    },
-  };
-}
-
-function stringValueMatches(value: JsonValue, matcher: SearchMatcher) {
-  return typeof value === "string" && matcher.matches(value);
-}
-
-function countStringSearchMatches(item: JsonTreeItem, matcher: SearchMatcher) {
-  let count = stringValueMatches(item.value, matcher) ? 1 : 0;
-
-  for (const child of item.children ?? []) {
-    count += countStringSearchMatches(child as JsonTreeItem, matcher);
-  }
-
-  return count;
-}
-
-function highlightText(text: string, matcher: SearchMatcher): ReactNode {
-  const ranges = matcher.ranges(text);
-  if (!ranges.length) {
-    return text;
-  }
-
-  const parts: ReactNode[] = [];
-  let cursor = 0;
-  let key = 0;
-
-  for (const [start, end] of ranges) {
-    if (start > cursor) {
-      parts.push(text.slice(cursor, start));
-    }
-    parts.push(
-      <mark
-        key={`match-${key}`}
-        className="rounded bg-amber-200 px-0.5 text-amber-950"
-      >
-        {text.slice(start, end)}
-      </mark>,
-    );
-    cursor = end;
-    key += 1;
-  }
-
-  if (cursor < text.length) {
-    parts.push(text.slice(cursor));
-  }
-
-  return parts;
-}
-
-async function openFileFromBrowser() {
-  return new Promise<{ text: string; name: string } | null>((resolve) => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ".json,application/json,.txt";
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) {
-        resolve(null);
-        return;
-      }
-      resolve({ text: await file.text(), name: file.name });
-    };
-    input.click();
+function dispatchSecondaryInputHistory(
+  target: HTMLElement,
+  action: InputHistoryAction,
+): void {
+  const event = new CustomEvent<InputHistoryAction>(INPUT_HISTORY_EVENT, {
+    detail: action,
+    cancelable: true,
   });
+  target.dispatchEvent(event);
+  if (!event.defaultPrevented) {
+    document.execCommand(action);
+  }
 }
 
-async function saveFileFromBrowser(contents: string, fallbackName: string) {
-  const blob = new Blob([contents], { type: "application/json;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = fallbackName;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
+export default function App() {
+  const [locale, setLocaleState] = useState<Locale>(getInitialLocale);
+  const t = translations[locale];
 
-function App() {
-  const [source, setSource] = useState(sampleJson);
-  const [debouncedSource, setDebouncedSource] = useState(sampleJson);
+  const { theme, setTheme } = useTheme();
+  const [indentSize, setIndentSizeState] = useState<2 | 4>(readInitialIndent);
+  const [splitPercent, setSplitPercent] = useState<number>(readInitialSplit);
+
+  const {
+    source,
+    debouncedSource,
+    activeFile,
+    parseState,
+    isDirty,
+    canUndo,
+    canRedo,
+    updateSourceFromTyping,
+    commitTransformation,
+    loadDocument,
+    markSaved,
+    undo,
+    redo,
+  } = useDocument();
+
+  const [status, setStatus] = useState<string>("");
+  const statusTimerRef = useRef<number | null>(null);
+
+  const flashStatus = useCallback((msg: string, autoClearMs = 0) => {
+    setStatus(msg);
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+      statusTimerRef.current = null;
+    }
+    if (autoClearMs > 0) {
+      statusTimerRef.current = window.setTimeout(() => {
+        setStatus("");
+      }, autoClearMs);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const { updateCheck, checkForUpdates } = useUpdateCheck(flashStatus);
+
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
-  const stringSearchRef = useRef<HTMLInputElement | null>(null);
-  const [status, setStatus] = useState("Ready");
-  const [activeFile, setActiveFile] = useState<string | null>(null);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [editValue, setEditValue] = useState("");
-  const [indentSize, setIndentSize] = useState<2 | 4>(2);
-  const [genLang, setGenLang] = useState<"ts" | "java" | "kt">("ts");
-  const [generated, setGenerated] = useState("");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const nodeEditorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const treeModel = useMemo(
+    () => (parseState.valid ? buildTreeModel(parseState.value) : null),
+    [parseState],
+  );
+
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(
+    () =>
+      new Set(
+        treeModel ? treeModel.defaultExpandedIds : [ROOT_PATH_ID],
+      ),
+  );
+  const [selectedPath, setSelectedPath] = useState<JsonPath | null>(null);
+  const [isNodeEditorOpen, setIsNodeEditorOpen] = useState<boolean>(true);
+  const [contextMenu, setContextMenu] = useState<ContextMenuTarget | null>(
+    null,
+  );
+
   const [showGenerator, setShowGenerator] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
-  const [updateCheck, setUpdateCheck] = useState<UpdateCheckState>({
-    status: "idle",
-    currentVersion: __APP_VERSION__,
-    latestVersion: null,
-    releaseUrl: RELEASES_URL,
-    checkedAt: null,
-    message:
-      "Click Check for Updates to compare with the latest GitHub release.",
-  });
-  const [stringSearch, setStringSearch] = useState("");
-  const [stringSearchRegex, setStringSearchRegex] = useState(false);
-  const [stringSearchCaseSensitive, setStringSearchCaseSensitive] =
-    useState(false);
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-    path: string;
-    value: JsonValue;
-  } | null>(null);
-  const [expandAll, setExpandAll] = useState(false);
-  const [treeVersion, setTreeVersion] = useState(0);
-  const copiedTimer = useRef<number | null>(null);
-  const debounceTimer = useRef<number | null>(null);
-  const idleHandle = useRef<number | null>(null);
-  const showGeneratorRef = useRef(false);
-  const genLangRef = useRef<"ts" | "java" | "kt">("ts");
-  const actionsRef = useRef<Record<string, () => void>>({});
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
 
-  const focusStringSearch = useCallback(() => {
-    const focus = () => {
-      stringSearchRef.current?.focus();
-      stringSearchRef.current?.select();
-    };
+  const selectedNodeId = selectedPath ? encodePathId(selectedPath) : null;
 
-    focus();
-    window.requestAnimationFrame(focus);
-    window.setTimeout(focus, 50);
-  }, []);
+  const setLocale = (next: Locale) => {
+    setLocaleState(next);
+    persistLocale(next);
+  };
 
-  const parseState = useMemo(
-    () => parseSource(debouncedSource),
-    [debouncedSource],
-  );
-
-  const treeData = useMemo(() => {
-    if (!parseState.valid) {
-      return null;
-    }
-    return toTreeData(parseState.value);
-  }, [parseState]);
-
-  const stringSearchMatcher = useMemo(
-    () =>
-      createSearchMatcher(stringSearch, {
-        caseSensitive: stringSearchCaseSensitive,
-        regex: stringSearchRegex,
-      }),
-    [stringSearch, stringSearchCaseSensitive, stringSearchRegex],
-  );
-
-  const stringSearchMatchCount = useMemo(() => {
-    if (!treeData || !stringSearchMatcher.active || stringSearchMatcher.error) {
-      return 0;
-    }
-
-    return countStringSearchMatches(treeData, stringSearchMatcher);
-  }, [stringSearchMatcher, treeData]);
-
-  const highlighted = useMemo(() => {
-    if (!generated) {
-      return "";
-    }
-    const lang =
-      genLang === "ts" ? "typescript" : genLang === "java" ? "java" : "kotlin";
-    return Prism.highlight(generated, Prism.languages[lang], lang);
-  }, [generated, genLang]);
-
-  useEffect(() => {
-    return () => {
-      if (copiedTimer.current) {
-        window.clearTimeout(copiedTimer.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (debounceTimer.current) {
-      window.clearTimeout(debounceTimer.current);
-    }
-    debounceTimer.current = window.setTimeout(() => {
-      setDebouncedSource(source);
-    }, 300);
-    return () => {
-      if (debounceTimer.current) {
-        window.clearTimeout(debounceTimer.current);
-      }
-    };
-  }, [source]);
-
-  useEffect(() => {
-    showGeneratorRef.current = showGenerator;
-  }, [showGenerator]);
-
-  useEffect(() => {
-    genLangRef.current = genLang;
-  }, [genLang]);
-
-  useEffect(() => {
-    getCurrentAppVersion()
-      .then((version) => {
-        setUpdateCheck((prev) => ({ ...prev, currentVersion: version }));
-      })
-      .catch(() => {
-        setUpdateCheck((prev) => ({
-          ...prev,
-          currentVersion: __APP_VERSION__,
-        }));
-      });
-  }, []);
-
-  const scheduleIdleWork = (work: () => void) => {
-    const w = window as Window &
-      typeof globalThis & {
-        requestIdleCallback?: (cb: () => void) => number;
-        cancelIdleCallback?: (id: number) => void;
-      };
-    if (idleHandle.current !== null) {
-      if (w.cancelIdleCallback) {
-        w.cancelIdleCallback(idleHandle.current);
-      } else {
-        window.clearTimeout(idleHandle.current);
-      }
-    }
-    if (w.requestIdleCallback) {
-      idleHandle.current = w.requestIdleCallback(work);
-    } else {
-      idleHandle.current = window.setTimeout(work, 0);
+  const setIndentSize = (next: 2 | 4) => {
+    setIndentSizeState(next);
+    try {
+      window.localStorage.setItem(INDENT_STORAGE_KEY, String(next));
+    } catch {
+      // ignore
     }
   };
 
+  const cycleTheme = () => {
+    const order: ThemeMode[] = ["system", "light", "dark"];
+    const next = order[(order.indexOf(theme) + 1) % order.length];
+    setTheme(next);
+  };
+
+  const focusSearch = useCallback(() => {
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, []);
+
+  const handleJumpToError = useCallback(() => {
+    const el = editorRef.current;
+    if (!el || parseState.valid || parseState.errorOffset === null) return;
+    const offset = parseState.errorOffset;
+    el.focus();
+    el.setSelectionRange(offset, Math.min(source.length, offset + 1));
+    if (parseState.errorLine !== null) {
+      el.scrollTop = Math.max(0, (parseState.errorLine - 5) * 21);
+    }
+  }, [parseState, source.length]);
+
+  const resolveCurrentParseState = useCallback(
+    () =>
+      source === debouncedSource ? parseState : parseLosslessJson(source),
+    [debouncedSource, parseState, source],
+  );
+
+  const applyFormatOrMinify = useCallback(
+    (space?: number) => {
+      const result = resolveCurrentParseState();
+      if (!result.valid) {
+        flashStatus(`${t.statusInvalid}: ${result.error}`);
+        return;
+      }
+      const formatted = stringifyLosslessJson(result.value, space);
+      commitTransformation(formatted);
+      flashStatus(
+        space === undefined ? t.minifiedJson : t.formattedJson,
+        2400,
+      );
+    },
+    [commitTransformation, flashStatus, resolveCurrentParseState, t],
+  );
+
+  const openDocumentContents = useCallback(
+    (contents: string, filePath: string | null) => {
+      loadDocument(contents, filePath);
+      const parsed = parseLosslessJson(contents);
+      if (parsed.valid) {
+        const nextModel = buildTreeModel(parsed.value);
+        setExpandedIds(new Set(nextModel.defaultExpandedIds));
+      } else {
+        setExpandedIds(new Set([ROOT_PATH_ID]));
+      }
+      setSelectedPath(null);
+      flashStatus(
+        filePath
+          ? `${t.openedFile} ${getFileBaseName(filePath)}`
+          : t.statusReady,
+        2400,
+      );
+    },
+    [flashStatus, loadDocument, t],
+  );
+
+  const performSave = useCallback(
+    async (forceSaveAs = false): Promise<boolean> => {
+      const result = resolveCurrentParseState();
+      if (!result.valid) {
+        flashStatus(`${t.cannotSaveInvalid}: ${result.error}`);
+        return false;
+      }
+
+      // Preserve user's current formatting (e.g. minified or custom whitespace) verbatim!
+      const contentsToWrite = source;
+
+      try {
+        if ("__TAURI_INTERNALS__" in window) {
+          const [{ save }, { writeTextFile }] = await Promise.all([
+            import("@tauri-apps/plugin-dialog"),
+            import("@tauri-apps/plugin-fs"),
+          ]);
+          const targetPath =
+            !forceSaveAs && activeFile
+              ? activeFile
+              : await save({
+                  defaultPath: activeFile ?? "data.json",
+                  filters: [{ name: "JSON", extensions: ["json"] }],
+                });
+
+          if (!targetPath || Array.isArray(targetPath)) {
+            return false;
+          }
+
+          await writeTextFile(targetPath, contentsToWrite);
+          markSaved(contentsToWrite, targetPath);
+          flashStatus(
+            `${t.savedFile} ${getFileBaseName(targetPath)}`,
+            2400,
+          );
+          return true;
+        }
+
+        const fallbackName = getFileBaseName(activeFile) ?? "data.json";
+        saveFileToBrowser(contentsToWrite, fallbackName);
+        markSaved(contentsToWrite, fallbackName);
+        flashStatus(`${t.savedFile} ${fallbackName}`, 2400);
+        return true;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "Save failed";
+        flashStatus(`Save failed: ${msg}`);
+        return false;
+      }
+    },
+    [activeFile, flashStatus, markSaved, resolveCurrentParseState, source, t],
+  );
+
+  const guardUnsaved = useCallback(
+    (action: () => void) => {
+      if (!isDirty) {
+        action();
+        return;
+      }
+      setPendingAction(() => action);
+    },
+    [isDirty],
+  );
+
+  const handleNewFile = useCallback(() => {
+    guardUnsaved(() => {
+      openDocumentContents("{\n  \n}", null);
+      window.requestAnimationFrame(() => {
+        editorRef.current?.focus();
+        editorRef.current?.setSelectionRange(4, 4);
+      });
+    });
+  }, [guardUnsaved, openDocumentContents]);
+
+  const handleOpenFile = useCallback(async () => {
+    const runOpen = async () => {
+      try {
+        if ("__TAURI_INTERNALS__" in window) {
+          const [{ open }, { readTextFile }] = await Promise.all([
+            import("@tauri-apps/plugin-dialog"),
+            import("@tauri-apps/plugin-fs"),
+          ]);
+          const selected = await open({
+            multiple: false,
+            directory: false,
+            filters: [{ name: "JSON", extensions: ["json", "txt", "jsonl"] }],
+          });
+          if (!selected || Array.isArray(selected)) return;
+          const text = await readTextFile(selected);
+          openDocumentContents(text, selected);
+          return;
+        }
+
+        const browserFile = await openFileFromBrowser();
+        if (!browserFile) return;
+        openDocumentContents(browserFile.text, browserFile.name);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "Open failed";
+        flashStatus(`Open failed: ${msg}`);
+      }
+    };
+
+    guardUnsaved(() => {
+      void runOpen();
+    });
+  }, [flashStatus, guardUnsaved, openDocumentContents]);
+
+  const handleUndo = useCallback(() => {
+    if (undo()) {
+      flashStatus(t.undo, 1600);
+    }
+  }, [flashStatus, t.undo, undo]);
+
+  const handleRedo = useCallback(() => {
+    if (redo()) {
+      flashStatus(t.redo, 1600);
+    }
+  }, [flashStatus, redo, t.redo]);
+
+  const handleMenuUndo = useCallback(() => {
+    const secondary = getSecondaryEditableTarget(editorRef.current);
+    if (secondary) {
+      dispatchSecondaryInputHistory(secondary, "undo");
+      return;
+    }
+    handleUndo();
+  }, [handleUndo]);
+
+  const handleMenuRedo = useCallback(() => {
+    const secondary = getSecondaryEditableTarget(editorRef.current);
+    if (secondary) {
+      dispatchSecondaryInputHistory(secondary, "redo");
+      return;
+    }
+    handleRedo();
+  }, [handleRedo]);
+
+  const handleExpandAll = useCallback(() => {
+    if (!treeModel) return;
+    setExpandedIds(new Set(treeModel.branchIds));
+    flashStatus(t.expandAll, 1600);
+  }, [flashStatus, t.expandAll, treeModel]);
+
+  const handleCollapseAll = useCallback(() => {
+    setExpandedIds((prev) =>
+      prev.size === 1 && prev.has(ROOT_PATH_ID)
+        ? new Set()
+        : new Set([ROOT_PATH_ID]),
+    );
+    flashStatus(t.collapseAll, 1600);
+  }, [flashStatus, t.collapseAll]);
+
+  const handleToggleExpand = useCallback((nodeId: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) {
+        next.delete(nodeId);
+      } else {
+        next.add(nodeId);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCopyPath = useCallback(
+    async (path: JsonPath) => {
+      const formatted = formatJsonPath(path);
+      await navigator.clipboard.writeText(formatted);
+      flashStatus(`${t.copiedPath}: ${formatted}`, 2000);
+    },
+    [flashStatus, t.copiedPath],
+  );
+
+  const handleCopyKey = useCallback(
+    async (node: JsonTreeNode) => {
+      await navigator.clipboard.writeText(node.keyText);
+      flashStatus(`${t.copiedKey}: ${node.keyText}`, 2000);
+    },
+    [flashStatus, t.copiedKey],
+  );
+
+  const handleCopyValue = useCallback(
+    async (node: JsonTreeNode) => {
+      const text =
+        typeof node.value === "string"
+          ? node.value
+          : stringifyLosslessJson(node.value, indentSize);
+      await navigator.clipboard.writeText(text);
+      flashStatus(`${t.copiedValue}: ${formatJsonPath(node.path)}`, 2000);
+    },
+    [flashStatus, indentSize, t.copiedValue],
+  );
+
+  const handleCopyCompact = useCallback(
+    async (node: JsonTreeNode) => {
+      const text = stringifyLosslessJson(node.value);
+      await navigator.clipboard.writeText(text);
+      flashStatus(`${t.copiedValue}: ${formatJsonPath(node.path)}`, 2000);
+    },
+    [flashStatus, t.copiedValue],
+  );
+
+  const handleApplyNodeEdit = useCallback(
+    (path: JsonPath, nextValue: JsonValue) => {
+      if (!parseState.valid) return;
+      const result = setJsonAtPath(parseState.value, path, nextValue);
+      if (!result.ok) {
+        flashStatus(`Edit failed: ${result.error}`);
+        return;
+      }
+      const nextSource = stringifyLosslessJson(
+        result.value,
+        isMinifiedSource(source) ? undefined : indentSize,
+      );
+      commitTransformation(nextSource);
+      flashStatus(
+        `${t.updatedNode} ${formatJsonPath(path)} ${t.undoHint}`,
+        2800,
+      );
+    },
+    [commitTransformation, flashStatus, indentSize, parseState, source, t],
+  );
+
+  const handleDeleteNode = useCallback(
+    (node: JsonTreeNode) => {
+      if (!parseState.valid || node.depth === 0) return;
+      const result = deleteJsonAtPath(parseState.value, node.path);
+      if (!result.ok) {
+        flashStatus(`Delete failed: ${result.error}`);
+        return;
+      }
+      const nextSource = stringifyLosslessJson(
+        result.value,
+        isMinifiedSource(source) ? undefined : indentSize,
+      );
+      commitTransformation(nextSource);
+      if (selectedPath && isAncestorOrSelfPath(node.path, selectedPath)) {
+        setSelectedPath(null);
+      }
+      flashStatus(
+        `${t.deletedNode} ${formatJsonPath(node.path)} ${t.undoHint}`,
+        3200,
+      );
+    },
+    [
+      commitTransformation,
+      flashStatus,
+      indentSize,
+      parseState,
+      selectedPath,
+      source,
+      t,
+    ],
+  );
+
+  // Menu actions & Tauri window event bridges
+  const actionsRef = useRef<Record<string, () => void>>({});
+  const tauriBridgeRef = useRef<{
+    isDirty: boolean;
+    flashStatus: (msg: string, autoClearMs?: number) => void;
+    guardUnsaved: (action: () => void) => void;
+    openDocumentContents: (contents: string, filePath: string | null) => void;
+  }>({
+    isDirty,
+    flashStatus,
+    guardUnsaved,
+    openDocumentContents,
+  });
+
   useEffect(() => {
+    tauriBridgeRef.current = {
+      isDirty,
+      flashStatus,
+      guardUnsaved,
+      openDocumentContents,
+    };
     actionsRef.current = {
-      file_open: handleOpen,
-      file_save: handleSave,
-      edit_search: focusStringSearch,
-      edit_format: () => applyFormatted(indentSize),
-      edit_minify: () => applyFormatted(),
+      file_new: handleNewFile,
+      file_open: () => void handleOpenFile(),
+      file_save: () => void performSave(false),
+      file_save_as: () => void performSave(true),
+      edit_undo: handleMenuUndo,
+      edit_redo: handleMenuRedo,
+      edit_search: focusSearch,
+      edit_format: () => applyFormatOrMinify(indentSize),
+      edit_minify: () => applyFormatOrMinify(),
       edit_validate: () => {
-        const result = parseSource(source);
-        setStatus(
-          result.valid ? "JSON is valid" : `Invalid JSON: ${result.error}`,
+        const res = resolveCurrentParseState();
+        flashStatus(
+          res.valid ? t.jsonIsValid : `${t.statusInvalid}: ${res.error}`,
+          2600,
         );
       },
       view_expand: handleExpandAll,
@@ -708,1094 +576,496 @@ function App() {
       app_about: () => setShowAbout(true),
       app_check_updates: () => {
         setShowSettings(true);
-        void handleCheckForUpdates();
+        void checkForUpdates();
       },
       app_settings: () => setShowSettings(true),
     };
   });
 
   useEffect(() => {
-    if (!("__TAURI_INTERNALS__" in window)) {
-      return;
-    }
-    let unlisten: (() => void) | null = null;
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let cancelled = false;
+    let unlistenMenu: (() => void) | null = null;
+    let unlistenDrop: (() => void) | null = null;
+    let unlistenClose: (() => void) | null = null;
+
     listen<string>("menu-action", (event) => {
-      const action = event.payload;
-      actionsRef.current[action]?.();
+      actionsRef.current[event.payload]?.();
     }).then((fn) => {
-      unlisten = fn;
+      if (cancelled) {
+        fn();
+      } else {
+        unlistenMenu = fn;
+      }
     });
+
+    import("@tauri-apps/api/window")
+      .then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        const dropUnlisten = await win.onDragDropEvent(async (event) => {
+          if (event.payload.type === "over" || event.payload.type === "enter") {
+            setIsDraggingFile(true);
+          } else if (event.payload.type === "leave") {
+            setIsDraggingFile(false);
+          } else if (event.payload.type === "drop") {
+            setIsDraggingFile(false);
+            const droppedPath = event.payload.paths[0];
+            if (!droppedPath) return;
+            try {
+              const { readTextFile } = await import("@tauri-apps/plugin-fs");
+              const text = await readTextFile(droppedPath);
+              tauriBridgeRef.current.guardUnsaved(() =>
+                tauriBridgeRef.current.openDocumentContents(text, droppedPath),
+              );
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : "Drop failed";
+              tauriBridgeRef.current.flashStatus(`Open failed: ${msg}`);
+            }
+          }
+        });
+        if (cancelled) {
+          dropUnlisten();
+          return;
+        }
+        unlistenDrop = dropUnlisten;
+
+        const closeUnlisten = await win.onCloseRequested((event) => {
+          if (tauriBridgeRef.current.isDirty) {
+            event.preventDefault();
+            setPendingAction(() => () => {
+              void win.destroy();
+            });
+          }
+        });
+        if (cancelled) {
+          closeUnlisten();
+          return;
+        }
+        unlistenClose = closeUnlisten;
+      })
+      .catch(() => {
+        // ignore in browser mode
+      });
+
     return () => {
-      unlisten?.();
+      cancelled = true;
+      unlistenMenu?.();
+      unlistenDrop?.();
+      unlistenClose?.();
     };
   }, []);
 
   useEffect(() => {
-    const handleSearchShortcut = (event: KeyboardEvent) => {
-      const isSearchKey =
-        event.code === "KeyF" || event.key.toLowerCase() === "f";
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod) return;
+      const key = event.key.toLowerCase();
 
-      if (!isSearchKey || (!event.metaKey && !event.ctrlKey)) {
+      if (key === "f" && !event.shiftKey && !event.altKey) {
+        // Allow native browser find if focus is inside the raw source editor
+        if (document.activeElement === editorRef.current) {
+          return;
+        }
+        event.preventDefault();
+        focusSearch();
         return;
       }
 
+      if (key === "f" && event.shiftKey) {
+        event.preventDefault();
+        applyFormatOrMinify(indentSize);
+        return;
+      }
+
+      if (key === "m" && event.shiftKey) {
+        event.preventDefault();
+        applyFormatOrMinify();
+        return;
+      }
+
+      if (key === "s" && !event.altKey) {
+        event.preventDefault();
+        void performSave(event.shiftKey);
+        return;
+      }
+
+      if (key === "o" && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        void handleOpenFile();
+        return;
+      }
+
+      if (key === "n" && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        handleNewFile();
+        return;
+      }
+
+      if (key === "," && !event.shiftKey) {
+        event.preventDefault();
+        setShowSettings(true);
+        return;
+      }
+
+      if (key === "z" && !event.altKey) {
+        if (getSecondaryEditableTarget(editorRef.current)) {
+          return;
+        }
+        event.preventDefault();
+        if (event.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    applyFormatOrMinify,
+    focusSearch,
+    handleNewFile,
+    handleOpenFile,
+    handleRedo,
+    handleUndo,
+    indentSize,
+    performSave,
+  ]);
+
+  // Warn before closing browser tab if dirty
+  useEffect(() => {
+    if ("__TAURI_INTERNALS__" in window || !isDirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
-      event.stopPropagation();
-      focusStringSearch();
     };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [isDirty]);
 
-    const handleNativeSearchShortcut = () => {
-      focusStringSearch();
-    };
-
-    window.addEventListener("keydown", handleSearchShortcut, true);
-    window.addEventListener(
-      "json-handle-focus-string-search",
-      handleNativeSearchShortcut,
-    );
-    document.addEventListener("keydown", handleSearchShortcut, true);
-    return () => {
-      window.removeEventListener("keydown", handleSearchShortcut, true);
-      window.removeEventListener(
-        "json-handle-focus-string-search",
-        handleNativeSearchShortcut,
-      );
-      document.removeEventListener("keydown", handleSearchShortcut, true);
-    };
-  }, [focusStringSearch]);
-
-  const stats = useMemo(() => {
-    if (!parseState.valid) {
-      return {
-        bytes: source.length,
-        topLevel: "invalid",
-      };
-    }
-
-    const value = parseState.value;
-    const topLevel = Array.isArray(value)
-      ? `array · ${value.length} items`
-      : value === null
-        ? "null"
-        : typeof value === "object"
-          ? `object · ${Object.keys(value).length} keys`
-          : typeof value;
-
-    return {
-      bytes: source.length,
-      topLevel,
-    };
-  }, [parseState, source.length]);
-
-  const handleCopyPath = async (path: string) => {
-    await navigator.clipboard.writeText(path);
-    setStatus(`Copied path: ${path}`);
-    if (copiedTimer.current) {
-      window.clearTimeout(copiedTimer.current);
-    }
-    copiedTimer.current = window.setTimeout(() => setStatus("Ready"), 1600);
-  };
-
-  const handleSelect = (path: string, value: JsonValue) => {
-    setSelectedPath(path);
-    scheduleIdleWork(() => {
-      setEditValue(
-        typeof value === "string" ? value : JSON.stringify(value, null, 2),
-      );
-      if (showGeneratorRef.current) {
-        setGenerated(generateFor(value, path, genLangRef.current));
-      } else {
-        setGenerated("");
-      }
-    });
-  };
-
-  const handleContextMenu = (
-    event: React.MouseEvent<HTMLDivElement>,
-    path: string,
-    value: JsonValue,
-  ) => {
+  // Resizable split divider
+  const startSplitDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
-    setSelectedPath(path);
-    scheduleIdleWork(() => {
-      setEditValue(
-        typeof value === "string" ? value : JSON.stringify(value, null, 2),
-      );
-      if (showGeneratorRef.current) {
-        setGenerated(generateFor(value, path, genLangRef.current));
-      } else {
-        setGenerated("");
+    const container = splitContainerRef.current;
+    if (!container) return;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((moveEvent.clientX - rect.left) / rect.width) * 100;
+      const clamped = Math.min(75, Math.max(25, Math.round(pct * 10) / 10));
+      setSplitPercent(clamped);
+      try {
+        window.localStorage.setItem(SPLIT_STORAGE_KEY, String(clamped));
+      } catch {
+        // ignore
       }
-    });
-    setContextMenu({ x: event.clientX, y: event.clientY, path, value });
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.cursor = "";
+    };
+
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
   };
 
-  const updateGenerated = useCallback(
-    (lang: "ts" | "java" | "kt") => {
-      if (!selectedPath || !parseState.valid) {
-        setGenerated("");
-        return;
+  // HTML5 File Drag & Drop (Browser & WebView fallback)
+  const handleBrowserDrop = async (event: React.DragEvent<HTMLElement>) => {
+    event.preventDefault();
+    setIsDraggingFile(false);
+    const file = event.dataTransfer.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    guardUnsaved(() => openDocumentContents(text, file.name));
+  };
+
+  // Generator target defaults to root when no node is selected
+  const generatorTarget = useMemo((): {
+    path: JsonPath;
+    value: JsonValue | undefined;
+  } => {
+    if (!parseState.valid) {
+      return { path: ROOT_PATH, value: undefined };
+    }
+    if (selectedPath) {
+      const found = getJsonAtPath(parseState.value, selectedPath);
+      if (found.found) {
+        return { path: selectedPath, value: found.value };
       }
-      const selectedValue = getJsonAtPath(parseState.value, selectedPath);
-      if (selectedValue === null) {
-        setGenerated("");
-        return;
-      }
-      setGenerated(generateFor(selectedValue, selectedPath, lang));
-    },
-    [parseState.valid, parseState.value, selectedPath],
+    }
+    return { path: ROOT_PATH, value: parseState.value };
+  }, [parseState, selectedPath]);
+
+  const canSaveUnsavedDialog = useMemo(
+    () => (pendingAction !== null ? resolveCurrentParseState().valid : false),
+    [pendingAction, resolveCurrentParseState],
   );
 
-  useEffect(() => {
-    if (showGenerator && selectedPath) {
-      updateGenerated(genLang);
+  const topLevelSummary = useMemo(() => {
+    if (!parseState.valid) return "invalid";
+    const val = parseState.value;
+    if (Array.isArray(val)) return `array · ${val.length} items`;
+    if (val === null) return "null";
+    if (typeof val === "object" && !("raw" in val)) {
+      return `object · ${Object.keys(val).length} keys`;
     }
-  }, [showGenerator, genLang, selectedPath, updateGenerated]);
-
-  const handleApplyEdit = () => {
-    if (!selectedPath) {
-      setStatus("Select a node first");
-      return;
-    }
-    if (!parseState.valid) {
-      setStatus("Cannot edit while JSON is invalid");
-      return;
-    }
-    try {
-      const updated = JSON.parse(JSON.stringify(parseState.value)) as JsonValue;
-      const parsedValue = JSON.parse(editValue);
-      const path = selectedPath;
-      const nextRoot = setJsonAtPath(updated, path, parsedValue);
-      startTransition(() => {
-        const next = JSON.stringify(nextRoot, null, 2);
-        setSource(next);
-        setDebouncedSource(next);
-        setStatus(`Updated ${path}`);
-      });
-      setGenerated(generateFor(parsedValue, path, genLang));
-    } catch (error) {
-      setStatus(`Edit failed: ${formatError(error)}`);
-    }
-  };
-
-  const handleUseLiteral = () => {
-    if (!selectedPath) {
-      setStatus("Select a node first");
-      return;
-    }
-    if (!parseState.valid) {
-      setStatus("Cannot edit while JSON is invalid");
-      return;
-    }
-    const literal = editValue;
-    try {
-      const updated = JSON.parse(JSON.stringify(parseState.value)) as JsonValue;
-      const path = selectedPath;
-      const nextRoot = setJsonAtPath(updated, path, literal);
-      startTransition(() => {
-        const next = JSON.stringify(nextRoot, null, 2);
-        setSource(next);
-        setDebouncedSource(next);
-        setStatus(`Updated ${path}`);
-      });
-      setGenerated(generateFor(literal as unknown as JsonValue, path, genLang));
-    } catch (error) {
-      setStatus(`Edit failed: ${formatError(error)}`);
-    }
-  };
-
-  const applyFormatted = (indentation?: number) => {
-    const current = editorRef.current?.value ?? source;
-    const result = parseSource(current);
-    if (!result.valid) {
-      setStatus(`Cannot transform invalid JSON: ${result.error}`);
-      return;
-    }
-
-    startTransition(() => {
-      const next = JSON.stringify(result.value, null, indentation);
-      setSource(next);
-      setDebouncedSource(next);
-      if (editorRef.current) {
-        editorRef.current.value = next;
-      }
-      setStatus(indentation === undefined ? "JSON minified" : "JSON formatted");
-    });
-  };
-
-  const handleOpen = async () => {
-    try {
-      if ("__TAURI_INTERNALS__" in window) {
-        const [{ open }, { readTextFile }] = await Promise.all([
-          import("@tauri-apps/plugin-dialog"),
-          import("@tauri-apps/plugin-fs"),
-        ]);
-        const selected = await open({
-          multiple: false,
-          directory: false,
-          filters: [{ name: "JSON", extensions: ["json", "txt"] }],
-        });
-
-        if (!selected || Array.isArray(selected)) {
-          return;
-        }
-
-        const text = await readTextFile(selected);
-        startTransition(() => {
-          setSource(text);
-          setDebouncedSource(text);
-          if (editorRef.current) {
-            editorRef.current.value = text;
-          }
-          setActiveFile(selected);
-          setStatus(`Opened ${selected}`);
-        });
-        return;
-      }
-
-      const browserFile = await openFileFromBrowser();
-      if (!browserFile) {
-        return;
-      }
-
-      startTransition(() => {
-        setSource(browserFile.text);
-        setDebouncedSource(browserFile.text);
-        if (editorRef.current) {
-          editorRef.current.value = browserFile.text;
-        }
-        setActiveFile(browserFile.name);
-        setStatus(`Opened ${browserFile.name}`);
-      });
-    } catch (error) {
-      setStatus(`Open failed: ${formatError(error)}`);
-    }
-  };
-
-  const handleSave = async () => {
-    const current = editorRef.current?.value ?? source;
-    const result = parseSource(current);
-    if (!result.valid) {
-      setStatus(`Cannot save invalid JSON: ${result.error}`);
-      return;
-    }
-
-    const contents = JSON.stringify(result.value, null, indentSize);
-
-    try {
-      if ("__TAURI_INTERNALS__" in window) {
-        const [{ save }, { writeTextFile }] = await Promise.all([
-          import("@tauri-apps/plugin-dialog"),
-          import("@tauri-apps/plugin-fs"),
-        ]);
-        const filePath =
-          activeFile ??
-          (await save({
-            defaultPath: "data.json",
-            filters: [{ name: "JSON", extensions: ["json"] }],
-          }));
-
-        if (!filePath || Array.isArray(filePath)) {
-          return;
-        }
-
-        await writeTextFile(filePath, contents);
-        setActiveFile(filePath);
-        setStatus(`Saved ${filePath}`);
-        return;
-      }
-
-      await saveFileFromBrowser(contents, "data.json");
-      setStatus("Downloaded data.json");
-    } catch (error) {
-      setStatus(`Save failed: ${formatError(error)}`);
-    }
-  };
-
-  const handleCheckForUpdates = async () => {
-    setUpdateCheck((prev) => ({
-      ...prev,
-      status: "checking",
-      message: "Checking GitHub Releases...",
-    }));
-    setStatus("Checking for updates...");
-
-    try {
-      const currentVersion = await getCurrentAppVersion();
-      const response = await fetch(LATEST_RELEASE_API_URL, {
-        headers: {
-          Accept: "application/vnd.github+json",
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error(`GitHub returned ${response.status}`);
-      }
-
-      const release = (await response.json()) as GitHubRelease;
-      const latestVersion = release.tag_name ?? release.name;
-
-      if (!latestVersion) {
-        throw new Error("Latest release did not include a version tag");
-      }
-
-      const releaseUrl = release.html_url ?? RELEASES_URL;
-      const updateAvailable =
-        compareVersions(latestVersion, currentVersion) > 0;
-      const checkedAt = new Date().toLocaleString();
-      const published = release.published_at
-        ? ` Published ${new Date(release.published_at).toLocaleDateString()}.`
-        : "";
-      const message = updateAvailable
-        ? `Version ${latestVersion} is available.${published}`
-        : `You are on the latest version (${currentVersion}).${published}`;
-
-      setUpdateCheck({
-        status: updateAvailable ? "available" : "current",
-        currentVersion,
-        latestVersion,
-        releaseUrl,
-        checkedAt,
-        message,
-      });
-      setStatus(
-        updateAvailable
-          ? `Update available: ${latestVersion}`
-          : "App is up to date",
-      );
-    } catch (error) {
-      const message = `Update check failed: ${formatError(error)}`;
-      setUpdateCheck((prev) => ({
-        ...prev,
-        status: "error",
-        checkedAt: new Date().toLocaleString(),
-        message,
-      }));
-      setStatus(message);
-    }
-  };
-
-  const handleCollapseAll = () => {
-    setExpandAll(false);
-    setSelectedPath(null);
-    setTreeVersion((prev) => prev + 1);
-    setStatus("Collapsed all nodes");
-  };
-
-  const handleExpandAll = () => {
-    setExpandAll(true);
-    setTreeVersion((prev) => prev + 1);
-    setStatus("Expanded all nodes");
-  };
-
-  const handleDeleteNode = (path: string) => {
-    if (!parseState.valid) {
-      setStatus("Cannot delete while JSON is invalid");
-      return;
-    }
-    if (path === "$") {
-      setStatus("Root node cannot be deleted");
-      return;
-    }
-
-    try {
-      const updated = JSON.parse(JSON.stringify(parseState.value)) as JsonValue;
-      const nextRoot = deleteJsonAtPath(updated, path);
-      const next = JSON.stringify(nextRoot, null, 2);
-
-      startTransition(() => {
-        setSource(next);
-        setDebouncedSource(next);
-        if (editorRef.current) {
-          editorRef.current.value = next;
-        }
-        if (
-          selectedPath === path ||
-          selectedPath?.startsWith(`${path}.`) ||
-          selectedPath?.startsWith(`${path}[`)
-        ) {
-          setSelectedPath(null);
-          setEditValue("");
-          setGenerated("");
-        }
-        setStatus(`Deleted ${path}`);
-      });
-    } catch (error) {
-      setStatus(`Delete failed: ${formatError(error)}`);
-    } finally {
-      setContextMenu(null);
-    }
-  };
-
-  const renderTreeItem = ({
-    item,
-    level,
-    isSelected,
-  }: TreeRenderItemParams) => {
-    const meta = item as JsonTreeItem;
-    const isStringSearchMatch = stringValueMatches(
-      meta.value,
-      stringSearchMatcher,
-    );
-    const summaryClass = (() => {
-      if (meta.value === null) return "text-slate-500";
-      if (Array.isArray(meta.value)) return "text-blue-600";
-      switch (typeof meta.value) {
-        case "string":
-          return "text-orange-600";
-        case "number":
-          return "text-rose-600";
-        case "boolean":
-          return "text-slate-600";
-        case "object":
-          return "text-emerald-600";
-        default:
-          return "text-muted-foreground";
-      }
-    })();
-    return (
-      <div
-        className={cn(
-          "grid w-full grid-cols-[minmax(120px,1fr)_auto] items-center gap-2 text-left relative rounded-md px-1.5 py-1",
-          isSelected && "bg-accent text-accent-foreground",
-          !isSelected &&
-            isStringSearchMatch &&
-            "bg-amber-50 ring-1 ring-amber-200",
-          level > 0 &&
-            "before:absolute before:-left-3 before:top-1/2 before:h-[1px] before:w-3 before:border-t before:border-dashed before:border-border/70",
-        )}
-        onContextMenu={(event) =>
-          handleContextMenu(event, meta.path, meta.value)
-        }
-      >
-        <span
-          className={cn(
-            "text-xs font-semibold truncate",
-            isSelected ? "text-foreground" : "text-foreground/90",
-          )}
-        >
-          {meta.label}
-        </span>
-        <span
-          className={cn(
-            "min-w-0 text-xs",
-            isStringSearchMatch
-              ? "max-w-[28rem] whitespace-normal break-all"
-              : "truncate",
-            summaryClass,
-          )}
-        >
-          {typeof meta.value === "string"
-            ? highlightText(meta.summary, stringSearchMatcher)
-            : meta.summary}
-        </span>
-      </div>
-    );
-  };
+    return typeof val;
+  }, [parseState]);
 
   return (
     <main
-      className="flex h-full flex-col gap-4 p-4"
-      onClick={() => setContextMenu(null)}
+      className="relative flex h-full flex-col bg-background text-foreground"
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes("Files")) {
+          event.preventDefault();
+          setIsDraggingFile(true);
+        }
+      }}
+      onDragLeave={(event) => {
+        if (event.currentTarget === event.target) {
+          setIsDraggingFile(false);
+        }
+      }}
+      onDrop={(event) => void handleBrowserDrop(event)}
     >
-      <section className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-2 h-0">
-        <Card className="flex min-h-0 flex-col">
-          <CardHeader className="flex-row items-center justify-between gap-3">
-            <div>
-              <CardDescription className="uppercase tracking-[0.25em] text-[11px]">
-                Source
-              </CardDescription>
-              <CardTitle>Raw editor</CardTitle>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => applyFormatted(indentSize)}
-              >
-                <FontAwesomeIcon icon={faWandMagicSparkles} />
-                Format
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => applyFormatted()}
-              >
-                <FontAwesomeIcon icon={faCompress} />
-                Minify
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent className="flex flex-1 flex-col gap-3">
-            <Textarea
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="off"
-              data-gramm="false"
-              data-gramm_editor="false"
-              aria-label="JSON source"
-              className="min-h-0 flex-1 resize-none font-mono text-sm leading-6"
-              value={source}
-              onChange={(event) => setSource(event.currentTarget.value)}
-              spellCheck={false}
-              ref={editorRef}
-            />
-          </CardContent>
-        </Card>
+      <Toolbar
+        t={t}
+        activeFile={activeFile}
+        isDirty={isDirty}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        theme={theme}
+        hasUpdateAvailable={updateCheck.status === "available"}
+        onNew={handleNewFile}
+        onOpen={() => void handleOpenFile()}
+        onSave={() => void performSave(false)}
+        onSaveAs={() => void performSave(true)}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onFormat={() => applyFormatOrMinify(indentSize)}
+        onMinify={() => applyFormatOrMinify()}
+        onGenerate={() => setShowGenerator(true)}
+        onCycleTheme={cycleTheme}
+        onOpenSettings={() => setShowSettings(true)}
+        onOpenAbout={() => setShowAbout(true)}
+      />
 
-        <Card className="flex min-h-0 flex-col">
-          <CardHeader className="flex-row items-center justify-between gap-3">
-            <div>
-              <CardDescription className="uppercase tracking-[0.25em] text-[11px]">
-                Inspect
-              </CardDescription>
-              <CardTitle>Tree view</CardTitle>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => selectedPath && handleCopyPath(selectedPath)}
-              >
-                <FontAwesomeIcon icon={faCopy} />
-                Copy path
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowGenerator(true)}
-              >
-                <FontAwesomeIcon icon={faCodeBranch} />
-                Generate
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent className="flex flex-1 min-h-0 flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-0 flex-1">
-                <FontAwesomeIcon
-                  icon={faMagnifyingGlass}
-                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-                />
-                <Input
-                  ref={stringSearchRef}
-                  value={stringSearch}
-                  onChange={(event) => setStringSearch(event.target.value)}
-                  className="h-8 pl-8 pr-3 font-mono text-xs"
-                  placeholder="搜索字符串值"
-                  aria-label="Search string values"
-                />
-              </div>
-              <Button
-                type="button"
-                variant={stringSearchRegex ? "default" : "outline"}
-                size="sm"
-                onClick={() => setStringSearchRegex((prev) => !prev)}
-                aria-pressed={stringSearchRegex}
-                title="Use regular expression"
-              >
-                .*
-              </Button>
-              <Button
-                type="button"
-                variant={stringSearchCaseSensitive ? "default" : "outline"}
-                size="sm"
-                onClick={() =>
-                  setStringSearchCaseSensitive((prev) => !prev)
-                }
-                aria-pressed={stringSearchCaseSensitive}
-                title="Match case"
-              >
-                Aa
-              </Button>
-              {stringSearchMatcher.active ? (
-                <>
-                  <span className="whitespace-nowrap text-xs text-muted-foreground">
-                    {stringSearchMatcher.error
-                      ? "Invalid regex"
-                      : `${stringSearchMatchCount} matches`}
-                  </span>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setStringSearch("")}
-                    aria-label="Clear string search"
-                  >
-                    <FontAwesomeIcon icon={faCircleXmark} />
-                    Clear
-                  </Button>
-                </>
-              ) : null}
-            </div>
-            <div className="flex-[2] min-h-0 overflow-hidden rounded-md border border-border bg-background p-2 font-mono text-[12px]">
-              {parseState.valid && treeData ? (
-                <TreeView
-                  key={`tree-${treeVersion}-${expandAll ? "all" : "none"}`}
-                  data={treeData}
-                  expandAll={expandAll}
-                  className="h-full overflow-auto"
-                  initialSelectedItemId={selectedPath ?? undefined}
-                  onSelectChange={(item) => {
-                    if (!item) return;
-                    const meta = item as JsonTreeItem;
-                    handleSelect(meta.path, meta.value);
-                  }}
-                  renderItem={renderTreeItem}
-                />
-              ) : (
-                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  当前内容还不是合法
-                  JSON。修复左侧解析错误后，这里会自动渲染树结构。
-                </div>
-              )}
-            </div>
+      {/* Split Workspace */}
+      <section
+        ref={splitContainerRef}
+        style={
+          {
+            "--left-pane": `${splitPercent}%`,
+          } as React.CSSProperties
+        }
+        className="flex min-h-0 flex-1 flex-col gap-2 p-2.5 lg:flex-row lg:gap-0"
+      >
+        <div className="min-h-0 flex-1 lg:w-[var(--left-pane)] lg:flex-none">
+          <EditorPane
+            source={source}
+            parseState={parseState}
+            indentSize={indentSize}
+            t={t}
+            editorRef={editorRef}
+            onChange={updateSourceFromTyping}
+            onJumpToError={handleJumpToError}
+          />
+        </div>
 
-            <div className="flex-[1] min-h-0 rounded-md border border-border bg-muted/40 p-3 flex flex-col">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-xs uppercase tracking-[0.25em] text-muted-foreground">
-                    Edit node
-                  </div>
-                  <div className="text-xs text-muted-foreground">
-                    {selectedPath ?? "Select a node in tree"}
-                  </div>
-                </div>
-              </div>
-              <Textarea
-                className="mt-2 flex-1 min-h-0 font-mono text-xs leading-5"
-                spellCheck={false}
-                placeholder='Edit value here. For strings, use quotes: "text".'
-                value={editValue}
-                onChange={(event) => setEditValue(event.target.value)}
-              />
-              <div className="mt-2 flex items-center gap-2">
-                <Button size="sm" onClick={handleApplyEdit}>
-                  Apply (JSON)
-                </Button>
-                <Button size="sm" variant="outline" onClick={handleUseLiteral}>
-                  Apply as string
-                </Button>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+        {/* Resizable handle on desktop */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          onPointerDown={startSplitDrag}
+          onDoubleClick={() => {
+            setSplitPercent(48);
+            try {
+              window.localStorage.setItem(SPLIT_STORAGE_KEY, "48");
+            } catch {
+              // ignore
+            }
+          }}
+          title="Drag to resize · Double-click to reset"
+          className="group hidden w-2.5 shrink-0 cursor-col-resize items-center justify-center lg:flex"
+        >
+          <div className="h-10 w-1 rounded-full bg-border transition-colors group-hover:bg-primary/50" />
+        </div>
+
+        <div className="min-h-0 flex-1">
+          <TreePane
+            treeModel={treeModel}
+            selectedNodeId={selectedNodeId}
+            expandedIds={expandedIds}
+            indentSize={indentSize}
+            isEditorOpen={isNodeEditorOpen}
+            t={t}
+            searchInputRef={searchInputRef}
+            nodeEditorTextareaRef={nodeEditorTextareaRef}
+            onSelectNode={(node) => setSelectedPath(node.path)}
+            onToggleExpand={handleToggleExpand}
+            onExpandAll={handleExpandAll}
+            onCollapseAll={handleCollapseAll}
+            onCopyPath={(p) => void handleCopyPath(p)}
+            onCopyValue={(node) => void handleCopyValue(node)}
+            onOpenGenerator={() => setShowGenerator(true)}
+            onContextMenu={(event, node) => {
+              event.preventDefault();
+              setSelectedPath(node.path);
+              setContextMenu({
+                x: event.clientX,
+                y: event.clientY,
+                node,
+              });
+            }}
+            onToggleEditorOpen={setIsNodeEditorOpen}
+            onApplyNodeEdit={handleApplyNodeEdit}
+            onDeleteNode={handleDeleteNode}
+          />
+        </div>
       </section>
 
-      <section className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground">
-          <span className="truncate whitespace-nowrap">
-            {parseState.valid ? status : parseState.error}
-          </span>
+      {/* Compact Status Bar */}
+      <footer className="flex h-7 shrink-0 items-center justify-between gap-3 border-t border-border bg-card px-3 text-[11px] text-muted-foreground">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {!parseState.valid ? (
+            <button
+              type="button"
+              onClick={handleJumpToError}
+              className="truncate text-left text-rose-600 hover:underline dark:text-rose-400"
+            >
+              {parseState.error}
+            </button>
+          ) : (
+            <span className="truncate">{status || t.statusReady}</span>
+          )}
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
+
+        <div className="flex shrink-0 items-center gap-2.5">
+          {selectedPath ? (
+            <button
+              type="button"
+              onClick={() => void handleCopyPath(selectedPath)}
+              title={t.copyPath}
+              className="max-w-[260px] truncate font-mono text-foreground/80 hover:text-foreground hover:underline"
+            >
+              {formatJsonPath(selectedPath)}
+            </button>
+          ) : null}
+          <span>{topLevelSummary}</span>
           <Badge
             className={cn(
-              "gap-2 rounded-full border px-3 py-1 text-[11px]",
+              "gap-1 rounded-full border px-2 py-0 text-[10px]",
               parseState.valid
-                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                : "border-rose-200 bg-rose-50 text-rose-700",
+                ? "border-emerald-300/70 bg-emerald-500/10 text-emerald-700 dark:border-emerald-500/40 dark:text-emerald-300"
+                : "border-rose-300/70 bg-rose-500/10 text-rose-700 dark:border-rose-500/40 dark:text-rose-300",
             )}
           >
-            <FontAwesomeIcon
-              icon={parseState.valid ? faCheckCircle : faCircleXmark}
-            />
-            {parseState.valid ? "Valid" : "Invalid"}
+            {parseState.valid ? (
+              <CheckCircle2 className="h-2.5 w-2.5" />
+            ) : (
+              <AlertCircle className="h-2.5 w-2.5" />
+            )}
+            {parseState.valid ? t.statusValid : t.statusInvalid}
           </Badge>
-          <span>{stats.topLevel}</span>
-          <span>{stats.bytes} chars</span>
-          <span>{activeFile ?? "Unsaved buffer"}</span>
         </div>
-      </section>
+      </footer>
 
-      <Dialog open={showGenerator} onOpenChange={setShowGenerator}>
-        <DialogContent className="max-w-4xl">
-          <DialogHeader>
-            <DialogDescription className="uppercase tracking-[0.25em] text-[11px]">
-              Generate
-            </DialogDescription>
-            <DialogTitle>Type structures</DialogTitle>
-          </DialogHeader>
-          <Tabs
-            value={genLang}
-            onValueChange={(value) => {
-              const next = value as "ts" | "java" | "kt";
-              setGenLang(next);
-              updateGenerated(next);
-            }}
-          >
-            <TabsList>
-              <TabsTrigger value="ts">TypeScript</TabsTrigger>
-              <TabsTrigger value="java">Java</TabsTrigger>
-              <TabsTrigger value="kt">Kotlin</TabsTrigger>
-            </TabsList>
-            <TabsContent value={genLang}>
-              <div className="mt-3 rounded-md border border-border bg-muted/40 p-3">
-                <pre className="prism-output max-h-[50vh] overflow-auto text-xs">
-                  <code
-                    className={`language-${genLang}`}
-                    dangerouslySetInnerHTML={{
-                      __html: highlighted || "Select a node to generate types.",
-                    }}
-                  />
-                </pre>
-              </div>
-            </TabsContent>
-          </Tabs>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={async () => {
-                await navigator.clipboard.writeText(generated || "");
-              }}
-            >
-              Copy
-            </Button>
-            <Button onClick={() => setShowGenerator(false)}>Close</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={showAbout} onOpenChange={setShowAbout}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogDescription className="uppercase tracking-[0.25em] text-[11px]">
-              About
-            </DialogDescription>
-            <DialogTitle>JSON Handle</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="flex items-center gap-3 rounded-md border border-border bg-muted/40 p-3">
-              <img
-                src="/app-icon.png"
-                alt=""
-                className="h-12 w-12 rounded-md"
-                draggable={false}
-              />
-              <div className="min-w-0">
-                <div className="text-sm font-semibold">JSON Handle</div>
-                <div className="text-xs text-muted-foreground">
-                  Version {updateCheck.currentVersion}
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  Copyright © {new Date().getFullYear()} chaibai.com.cn
-                </div>
-              </div>
-            </div>
-            <div className="rounded-md border border-border bg-muted/40 p-3 text-sm text-muted-foreground">
-              A local macOS JSON tool for formatting, validation, tree
-              inspection, node editing, and type generation.
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void openExternalUrl(PROJECT_URL)}
-              >
-                <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
-                Project Page
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void openExternalUrl(RELEASES_URL)}
-              >
-                <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
-                Releases
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => {
-                  setShowAbout(false);
-                  setShowSettings(true);
-                }}
-              >
-                Check Updates
-              </Button>
-            </div>
+      {/* File Drop Overlay */}
+      {isDraggingFile ? (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
+          <div className="flex flex-col items-center gap-2 rounded-xl border-2 border-dashed border-primary bg-card px-10 py-8 shadow-lg">
+            <FileUp className="h-8 w-8 text-primary" />
+            <span className="text-sm font-semibold">{t.dropFileHint}</span>
           </div>
-          <DialogFooter>
-            <Button onClick={() => setShowAbout(false)}>Close</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={showSettings} onOpenChange={setShowSettings}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogDescription className="uppercase tracking-[0.25em] text-[11px]">
-              Settings
-            </DialogDescription>
-            <DialogTitle>Preferences</DialogTitle>
-          </DialogHeader>
-          <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/40 p-3">
-            <div>
-              <div className="text-sm font-semibold">Indent size</div>
-              <div className="text-xs text-muted-foreground">
-                Used for format and save.
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                variant={indentSize === 2 ? "default" : "outline"}
-                onClick={() => setIndentSize(2)}
-              >
-                2 spaces
-              </Button>
-              <Button
-                size="sm"
-                variant={indentSize === 4 ? "default" : "outline"}
-                onClick={() => setIndentSize(4)}
-              >
-                4 spaces
-              </Button>
-            </div>
-          </div>
-          <div className="rounded-md border border-border bg-muted/40 p-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-sm font-semibold">Version updates</div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  Current version {updateCheck.currentVersion}
-                  {updateCheck.latestVersion
-                    ? ` · Latest ${updateCheck.latestVersion}`
-                    : ""}
-                </div>
-              </div>
-              <Badge
-                className={cn(
-                  "shrink-0 rounded-full border px-3 py-1 text-[11px]",
-                  updateCheck.status === "available" &&
-                    "border-blue-200 bg-blue-50 text-blue-700",
-                  updateCheck.status === "current" &&
-                    "border-emerald-200 bg-emerald-50 text-emerald-700",
-                  updateCheck.status === "error" &&
-                    "border-rose-200 bg-rose-50 text-rose-700",
-                  (updateCheck.status === "idle" ||
-                    updateCheck.status === "checking") &&
-                    "border-slate-200 bg-slate-50 text-slate-700",
-                )}
-              >
-                {updateCheck.status === "checking"
-                  ? "Checking"
-                  : updateCheck.status === "available"
-                    ? "Update available"
-                    : updateCheck.status === "current"
-                      ? "Up to date"
-                      : updateCheck.status === "error"
-                        ? "Failed"
-                        : "Not checked"}
-              </Badge>
-            </div>
-            <div className="mt-2 text-xs text-muted-foreground">
-              {updateCheck.message}
-            </div>
-            {updateCheck.checkedAt ? (
-              <div className="mt-1 text-[11px] text-muted-foreground">
-                Checked at {updateCheck.checkedAt}
-              </div>
-            ) : null}
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                onClick={() => void handleCheckForUpdates()}
-                disabled={updateCheck.status === "checking"}
-              >
-                <FontAwesomeIcon icon={faRotate} />
-                Check for Updates
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void openExternalUrl(updateCheck.releaseUrl)}
-              >
-                <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
-                Open Download Page
-              </Button>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button onClick={() => setShowSettings(false)}>Close</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {contextMenu ? (
-        <div
-          className="fixed z-50 w-44 rounded-md border border-border bg-card p-1 shadow-lg"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          role="menu"
-          onClick={(event) => event.stopPropagation()}
-          onContextMenu={(event) => event.preventDefault()}
-        >
-          <Button
-            variant="ghost"
-            size="sm"
-            className="w-full justify-start"
-            onClick={() => {
-              handleCopyPath(contextMenu.path);
-              setContextMenu(null);
-            }}
-          >
-            Copy path
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="w-full justify-start"
-            onClick={async () => {
-              await navigator.clipboard.writeText(
-                typeof contextMenu.value === "string"
-                  ? contextMenu.value
-                  : JSON.stringify(contextMenu.value, null, 2),
-              );
-              setStatus("Copied value");
-              setContextMenu(null);
-            }}
-          >
-            Copy value
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="w-full justify-start"
-            onClick={() => {
-              setShowGenerator(true);
-              setContextMenu(null);
-            }}
-          >
-            Generate code
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="w-full justify-start text-rose-600 hover:bg-rose-50 hover:text-rose-700"
-            onClick={() => handleDeleteNode(contextMenu.path)}
-          >
-            Delete node
-          </Button>
         </div>
       ) : null}
+
+      {/* Context Menu */}
+      {contextMenu ? (
+        <NodeContextMenu
+          key={`${contextMenu.x}:${contextMenu.y}:${contextMenu.node.id}`}
+          target={contextMenu}
+          t={t}
+          onClose={() => setContextMenu(null)}
+          onCopyPath={(node) => void handleCopyPath(node.path)}
+          onCopyKey={(node) => void handleCopyKey(node)}
+          onCopyValue={(node) => void handleCopyValue(node)}
+          onCopyCompact={(node) => void handleCopyCompact(node)}
+          onEditNode={(node) => {
+            setSelectedPath(node.path);
+            setIsNodeEditorOpen(true);
+            window.requestAnimationFrame(() => {
+              nodeEditorTextareaRef.current?.focus();
+            });
+          }}
+          onGenerate={(node) => {
+            setSelectedPath(node.path);
+            setShowGenerator(true);
+          }}
+          onDeleteNode={handleDeleteNode}
+        />
+      ) : null}
+
+      {/* Dialogs */}
+      <TypeGeneratorDialog
+        open={showGenerator}
+        onOpenChange={setShowGenerator}
+        targetValue={generatorTarget.value}
+        targetPath={generatorTarget.path}
+        t={t}
+        onCopied={() => flashStatus(t.copiedCode, 2000)}
+      />
+
+      <SettingsDialog
+        open={showSettings}
+        onOpenChange={setShowSettings}
+        indentSize={indentSize}
+        onIndentSizeChange={setIndentSize}
+        theme={theme}
+        onThemeChange={setTheme}
+        locale={locale}
+        onLocaleChange={setLocale}
+        updateCheck={updateCheck}
+        onCheckForUpdates={() => void checkForUpdates()}
+        t={t}
+      />
+
+      <AboutDialog
+        open={showAbout}
+        onOpenChange={setShowAbout}
+        currentVersion={updateCheck.currentVersion}
+        onOpenUpdateSettings={() => {
+          setShowAbout(false);
+          setShowSettings(true);
+        }}
+        t={t}
+      />
+
+      <UnsavedChangesDialog
+        open={pendingAction !== null}
+        canSave={canSaveUnsavedDialog}
+        onCancel={() => setPendingAction(null)}
+        onDiscard={() => {
+          const act = pendingAction;
+          setPendingAction(null);
+          act?.();
+        }}
+        onSaveAndContinue={() => {
+          void (async () => {
+            const saved = await performSave(false);
+            if (saved) {
+              const act = pendingAction;
+              setPendingAction(null);
+              act?.();
+            }
+          })();
+        }}
+        t={t}
+      />
     </main>
   );
-}
-
-export default App;
-
-function generateFor(
-  value: JsonValue,
-  path: string,
-  lang: "ts" | "java" | "kt",
-) {
-  const name = nameFromPath(path);
-  if (lang === "ts") {
-    return generateTypeScript(value, name);
-  }
-  if (lang === "java") {
-    return generateJava(value, name);
-  }
-  return generateKotlin(value, name);
-}
-
-function nameFromPath(path: string) {
-  if (path === "$") {
-    return "Root";
-  }
-  const segs = pathToSegments(path);
-  const last = segs[segs.length - 1] || "Value";
-  return toPascalCase(last.replace(/\d+/g, "Item"));
-}
-
-function toPascalCase(input: string) {
-  return input
-    .replace(/[^a-zA-Z0-9]+/g, " ")
-    .trim()
-    .split(" ")
-    .filter(Boolean)
-    .map((part) => part[0].toUpperCase() + part.slice(1))
-    .join("");
-}
-
-function generateTypeScript(value: JsonValue, rootName: string) {
-  const defs: string[] = [];
-  const visited = new Map<JsonValue, string>();
-
-  const typeOf = (val: JsonValue, name: string): string => {
-    if (val === null) return "null";
-    if (typeof val === "string") return "string";
-    if (typeof val === "number") return "number";
-    if (typeof val === "boolean") return "boolean";
-    if (Array.isArray(val)) {
-      if (val.length === 0) return "unknown[]";
-      return `${typeOf(val[0], `${name}Item`)}[]`;
-    }
-    if (visited.has(val)) return visited.get(val) as string;
-    const typeName = toPascalCase(name);
-    visited.set(val, typeName);
-    const lines = Object.entries(val).map(
-      ([key, child]) =>
-        `  ${key}: ${typeOf(child, `${typeName}${toPascalCase(key)}`)};`,
-    );
-    defs.push(`export interface ${typeName} {\n${lines.join("\n")}\n}`);
-    return typeName;
-  };
-
-  typeOf(value, rootName);
-  return defs.join("\n\n");
-}
-
-function generateJava(value: JsonValue, rootName: string) {
-  const defs: string[] = [];
-  const visited = new Map<JsonValue, string>();
-
-  const typeOf = (val: JsonValue, name: string): string => {
-    if (val === null) return "Object";
-    if (typeof val === "string") return "String";
-    if (typeof val === "number") return "Double";
-    if (typeof val === "boolean") return "Boolean";
-    if (Array.isArray(val)) {
-      if (val.length === 0) return "List<Object>";
-      return `List<${typeOf(val[0], `${name}Item`)}>`;
-    }
-    if (visited.has(val)) return visited.get(val) as string;
-    const typeName = toPascalCase(name);
-    visited.set(val, typeName);
-    const lines = Object.entries(val).map(
-      ([key, child]) =>
-        `    ${typeOf(child, `${typeName}${toPascalCase(key)}`)} ${key}();`,
-    );
-    defs.push(`public interface ${typeName} {\n${lines.join("\n")}\n}`);
-    return typeName;
-  };
-
-  typeOf(value, rootName);
-  return `import java.util.List;\n\n${defs.join("\n\n")}`;
-}
-
-function generateKotlin(value: JsonValue, rootName: string) {
-  const defs: string[] = [];
-  const visited = new Map<JsonValue, string>();
-
-  const typeOf = (val: JsonValue, name: string): string => {
-    if (val === null) return "Any?";
-    if (typeof val === "string") return "String";
-    if (typeof val === "number") return "Double";
-    if (typeof val === "boolean") return "Boolean";
-    if (Array.isArray(val)) {
-      if (val.length === 0) return "List<Any>";
-      return `List<${typeOf(val[0], `${name}Item`)}>`;
-    }
-    if (visited.has(val)) return visited.get(val) as string;
-    const typeName = toPascalCase(name);
-    visited.set(val, typeName);
-    const lines = Object.entries(val).map(
-      ([key, child]) =>
-        `  val ${key}: ${typeOf(child, `${typeName}${toPascalCase(key)}`)}`,
-    );
-    defs.push(`data class ${typeName}(\n${lines.join(",\n")}\n)`);
-    return typeName;
-  };
-
-  typeOf(value, rootName);
-  return defs.join("\n\n");
 }
