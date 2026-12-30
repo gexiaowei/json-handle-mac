@@ -1,10 +1,5 @@
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager, Wry};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-
-const SEARCH_SHORTCUT: &str = "CmdOrCtrl+F";
-const FOCUS_SEARCH_SCRIPT: &str =
-    "window.dispatchEvent(new CustomEvent('json-handle-focus-string-search'))";
 
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
@@ -41,53 +36,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() != ShortcutState::Pressed {
-                        return;
-                    }
-
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.emit("menu-action", "edit_search");
-                        let _ = window.eval(FOCUS_SEARCH_SCRIPT);
-                    }
-                })
-                .build(),
-        )
         .invoke_handler(tauri::generate_handler![open_external_url])
         .setup(|app| {
             let menu = build_menu(&app.handle())?;
             app.set_menu(menu)?;
-            if let Some(window) = app.get_webview_window("main") {
-                if window.is_focused().unwrap_or(true) {
-                    let _ = app.global_shortcut().register(SEARCH_SHORTCUT);
-                }
-                let window_for_focus = window.clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::Focused(focused) = event {
-                        if *focused {
-                            let _ = window_for_focus
-                                .app_handle()
-                                .global_shortcut()
-                                .register(SEARCH_SHORTCUT);
-                        } else {
-                            let _ = window_for_focus
-                                .app_handle()
-                                .global_shortcut()
-                                .unregister(SEARCH_SHORTCUT);
-                        }
-                    }
-                });
-            }
             Ok(())
         })
         .on_menu_event(|app, event| {
             let id = event.id().0.clone();
             if let Some(window) = app.get_webview_window("main") {
-                if id == "edit_search" {
-                    let _ = window.eval(FOCUS_SEARCH_SCRIPT);
-                }
                 let _ = window.emit("menu-action", id);
             }
         })
@@ -108,16 +65,41 @@ fn build_menu(app: &tauri::AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     app_sub.append(&PredefinedMenuItem::separator(app)?)?;
     app_sub.append(&settings_item)?;
     app_sub.append(&PredefinedMenuItem::separator(app)?)?;
+    app_sub.append(&PredefinedMenuItem::hide(app, Some("Hide JSON Handle"))?)?;
+    app_sub.append(&PredefinedMenuItem::hide_others(app, Some("Hide Others"))?)?;
+    app_sub.append(&PredefinedMenuItem::show_all(app, Some("Show All"))?)?;
+    app_sub.append(&PredefinedMenuItem::separator(app)?)?;
     app_sub.append(&PredefinedMenuItem::quit(app, Some("Quit JSON Handle"))?)?;
 
-    let file_open = MenuItem::with_id(app, "file_open", "Open", true, Some("CmdOrCtrl+O"))?;
+    let file_new = MenuItem::with_id(app, "file_new", "New", true, Some("CmdOrCtrl+N"))?;
+    let file_open = MenuItem::with_id(app, "file_open", "Open...", true, Some("CmdOrCtrl+O"))?;
     let file_save = MenuItem::with_id(app, "file_save", "Save", true, Some("CmdOrCtrl+S"))?;
+    let file_save_as = MenuItem::with_id(
+        app,
+        "file_save_as",
+        "Save As...",
+        true,
+        Some("CmdOrCtrl+Shift+S"),
+    )?;
     let file_sub = Submenu::new(app, "File", true)?;
+    file_sub.append(&file_new)?;
     file_sub.append(&file_open)?;
+    file_sub.append(&PredefinedMenuItem::separator(app)?)?;
     file_sub.append(&file_save)?;
+    file_sub.append(&file_save_as)?;
+    file_sub.append(&PredefinedMenuItem::separator(app)?)?;
+    file_sub.append(&PredefinedMenuItem::close_window(app, Some("Close Window"))?)?;
 
+    let edit_undo = MenuItem::with_id(app, "edit_undo", "Undo", true, Some("CmdOrCtrl+Z"))?;
+    let edit_redo = MenuItem::with_id(
+        app,
+        "edit_redo",
+        "Redo",
+        true,
+        Some("CmdOrCtrl+Shift+Z"),
+    )?;
     let edit_search =
-        MenuItem::with_id(app, "edit_search", "Search Strings", true, Some("CmdOrCtrl+F"))?;
+        MenuItem::with_id(app, "edit_search", "Search Tree", true, Some("CmdOrCtrl+F"))?;
     let edit_format = MenuItem::with_id(
         app,
         "edit_format",
@@ -140,15 +122,19 @@ fn build_menu(app: &tauri::AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
         Some("CmdOrCtrl+Shift+V"),
     )?;
     let edit_sub = Submenu::new(app, "Edit", true)?;
+    edit_sub.append(&edit_undo)?;
+    edit_sub.append(&edit_redo)?;
+    edit_sub.append(&PredefinedMenuItem::separator(app)?)?;
+    edit_sub.append(&PredefinedMenuItem::cut(app, Some("Cut"))?)?;
+    edit_sub.append(&PredefinedMenuItem::copy(app, Some("Copy"))?)?;
+    edit_sub.append(&PredefinedMenuItem::paste(app, Some("Paste"))?)?;
+    edit_sub.append(&PredefinedMenuItem::select_all(app, Some("Select All"))?)?;
+    edit_sub.append(&PredefinedMenuItem::separator(app)?)?;
     edit_sub.append(&edit_search)?;
     edit_sub.append(&PredefinedMenuItem::separator(app)?)?;
     edit_sub.append(&edit_format)?;
     edit_sub.append(&edit_minify)?;
     edit_sub.append(&edit_validate)?;
-    edit_sub.append(&PredefinedMenuItem::separator(app)?)?;
-    edit_sub.append(&PredefinedMenuItem::select_all(app, Some("Select All"))?)?;
-    edit_sub.append(&PredefinedMenuItem::copy(app, Some("Copy"))?)?;
-    edit_sub.append(&PredefinedMenuItem::paste(app, Some("Paste"))?)?;
 
     let view_expand = MenuItem::with_id(
         app,
