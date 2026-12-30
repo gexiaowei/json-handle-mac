@@ -1,6 +1,6 @@
 [package]
 name = "kakko"
-version = "0.1.10"
+version = "0.2.0"
 description = "Kakko - a lossless JSON workbench for macOS"
 authors = ["gexiaowei"]
 edition = "2021"

@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "kakko"
-version = "0.1.10"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
