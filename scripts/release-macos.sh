@@ -32,10 +32,14 @@ while IFS= read -r line; do
   line="${line#\"}"
   [[ -n "$line" ]] && existing_keychains+=("$line")
 done < <(security list-keychains -d user)
+original_default_keychain="$(security default-keychain -d user 2>/dev/null | sed -E 's/^[[:space:]]*"?//; s/"?[[:space:]]*$//' || true)"
 
 cleanup() {
   if ((${#existing_keychains[@]} > 0)); then
     security list-keychains -d user -s "${existing_keychains[@]}" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$original_default_keychain" ]]; then
+    security default-keychain -d user -s "$original_default_keychain" >/dev/null 2>&1 || true
   fi
   security delete-keychain "$keychain" >/dev/null 2>&1 || true
   rm -rf "$work"
@@ -60,7 +64,13 @@ if [[ -n "${APPLE_CERTIFICATE_BASE64:-}" && -n "${ASC_KEY_BASE64:-}" ]]; then
   unset APPLE_CERTIFICATE_PASSWORD
   rm "$work/signing.p12"
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-  security list-keychains -d user -s "$keychain" "${existing_keychains[@]}"
+  unset password
+  if ((${#existing_keychains[@]} > 0)); then
+    security list-keychains -d user -s "$keychain" "${existing_keychains[@]}"
+  else
+    security list-keychains -d user -s "$keychain"
+  fi
+  security default-keychain -d user -s "$keychain"
 
   identity="$(security find-identity -v -p codesigning "$keychain" \
     | sed -nE 's/.*"(Developer ID Application: [^"]+)".*/\1/p' | head -n 1)"
@@ -100,7 +110,7 @@ app_copy="$work/Kakko.app"
 ditto "$app" "$app_copy"
 
 if ((signed)); then
-  codesign --force --timestamp --sign "$identity" "$dmg"
+  codesign --force --timestamp --sign "$identity" --keychain "$keychain" "$dmg"
   auth=(--key "$asc_key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
   xcrun notarytool submit "$dmg" "${auth[@]}" --wait --timeout 45m --output-format json > "$work/result.json"
   cat "$work/result.json"
