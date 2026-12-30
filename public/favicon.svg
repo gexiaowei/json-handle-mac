@@ -1,13 +1,74 @@
 <svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
-<rect width="128" height="128" fill="#F5F5F5"/>
-<g clip-path="url(#clip0_5_2)">
-<rect width="128" height="128" fill="#DE5B31"/>
-<path d="M46.3396 18.3563C46.8396 18.8563 47.0396 20.9563 46.8396 23.0563C46.5396 26.4563 46.1396 26.9563 43.8396 27.2563C42.4396 27.4563 40.6396 28.2563 40.0396 28.9563C39.3396 29.7563 38.6396 35.0563 38.3396 40.6562C37.7396 53.2563 36.7396 56.6563 32.9396 59.9563L29.8397 62.4563L32.8396 64.9563C37.0396 68.4563 37.8397 71.4563 38.2397 84.6562C38.7397 97.2563 39.4396 99.1562 43.8396 99.6562C46.2396 99.9563 46.5396 100.456 46.8396 104.256C47.1396 108.056 46.9396 108.556 44.3396 109.556C42.8396 110.156 40.0396 110.256 38.0396 109.956C28.4396 108.156 26.0397 103.756 25.9397 87.6562C25.9397 74.5562 24.7396 70.4563 20.2396 68.5563C14.7396 66.0563 14.5397 58.5562 19.9397 56.6562C24.3397 55.1562 25.2397 52.2563 26.0397 38.4563C26.3397 31.5563 27.1396 25.0563 27.7396 23.9563C29.3396 20.9563 32.4396 18.4563 35.6396 17.4563C38.7396 16.5563 44.9396 17.0563 46.3396 18.3563Z" fill="white"/>
-<path d="M96.3397 19.1638C101.14 22.2638 102.14 25.2638 102.44 38.0638C102.84 52.2638 103.74 55.4638 107.84 56.2638C113.24 57.3638 114.24 66.6638 109.14 67.9638C104.84 69.0638 103.34 73.7638 102.64 88.0638C102.34 95.2638 101.44 102.064 100.84 103.264C97.9397 108.564 89.8397 111.764 84.2397 109.664C81.7397 108.664 81.5397 108.164 81.8397 104.364C82.1397 100.664 82.4397 100.064 84.6397 99.7638C89.1397 99.0638 89.6397 97.8638 89.6397 88.4638C89.6397 76.2638 91.1397 70.0638 95.1397 65.7638L98.3397 62.1638L95.2397 60.0638C90.9397 57.2638 89.7397 52.8638 89.7397 40.4638C89.6397 29.1638 89.2397 28.0638 84.6397 27.3638C82.4397 27.0638 82.1397 26.4638 81.8397 22.7638C81.5397 19.1638 81.8397 18.3638 83.8397 17.5638C86.7397 16.3638 93.4397 17.1638 96.3397 19.1638Z" fill="white"/>
-</g>
-<defs>
-<clipPath id="clip0_5_2">
-<rect width="128" height="128" fill="white"/>
-</clipPath>
-</defs>
+  <defs>
+    <linearGradient id="bg" x1="64" y1="8" x2="64" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="50%" stop-color="#F9FBFE"/>
+      <stop offset="100%" stop-color="#EBF0F7"/>
+    </linearGradient>
+    <linearGradient id="brace" x1="64" y1="24" x2="64" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFB829"/>
+      <stop offset="50%" stop-color="#FF780D"/>
+      <stop offset="100%" stop-color="#FC4529"/>
+    </linearGradient>
+    <linearGradient id="branchTop" x1="56" y1="64" x2="73" y2="49" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#149EFF"/>
+      <stop offset="100%" stop-color="#4D6BE8"/>
+    </linearGradient>
+    <linearGradient id="branchBot" x1="56" y1="64" x2="73" y2="79" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#149EFF"/>
+      <stop offset="100%" stop-color="#14BDC2"/>
+    </linearGradient>
+    <linearGradient id="rootNode" x1="51" y1="55" x2="51" y2="73" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#29C7FF"/>
+      <stop offset="100%" stop-color="#007AFF"/>
+    </linearGradient>
+    <linearGradient id="topNode" x1="76" y1="41" x2="76" y2="57" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3D8FFF"/>
+      <stop offset="100%" stop-color="#5957D9"/>
+    </linearGradient>
+    <linearGradient id="botNode" x1="76" y1="71" x2="76" y2="87" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2ED9A3"/>
+      <stop offset="100%" stop-color="#00A8E6"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="8" y="8" width="112" height="112" rx="25.5" fill="url(#bg)"/>
+  <rect x="8.6" y="8.6" width="110.8" height="110.8" rx="24.9" stroke="#141E32" stroke-opacity="0.09" stroke-width="1.2"/>
+
+  <!-- Plump Orange Apple SF Rounded Style Curly Braces -->
+  <path
+    d="M39 29C31.5 29 28 32.8 28 39.8V53C28 58.6 25 61.6 19.8 62.6V65.4C25 66.4 28 69.4 28 75V88.2C28 95.2 31.5 99 39 99"
+    stroke="url(#brace)"
+    stroke-width="9.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M89 29C96.5 29 100 32.8 100 39.8V53C100 58.6 103 61.6 108.2 62.6V65.4C103 66.4 100 69.4 100 75V88.2C100 95.2 96.5 99 89 99"
+    stroke="url(#brace)"
+    stroke-width="9.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Smooth Opaque Fluid S-Curve Branches -->
+  <path
+    d="M55 64H61.5C66 64 65.5 49 71.5 49"
+    stroke="url(#branchTop)"
+    stroke-width="4.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M55 64H61.5C66 64 65.5 79 71.5 79"
+    stroke="url(#branchBot)"
+    stroke-width="4.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Plump Apple Continuous-Squircle Nodes -->
+  <rect x="42.5" y="55.5" width="17" height="17" rx="5.2" fill="url(#rootNode)"/>
+  <rect x="68" y="41" width="15.5" height="15.5" rx="4.7" fill="url(#topNode)"/>
+  <rect x="68" y="71.5" width="15.5" height="15.5" rx="4.7" fill="url(#botNode)"/>
 </svg>
