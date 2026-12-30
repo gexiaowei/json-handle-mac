@@ -21,8 +21,20 @@ const nextCargo = cargoText.replace(
 )
 fs.writeFileSync(cargoPath, nextCargo)
 
+const lockPath = path.join(root, "src-tauri", "Cargo.lock")
+const crateName = (nextCargo.match(/^name\s*=\s*"([^"]+)"/m) || [])[1]
+if (crateName && fs.existsSync(lockPath)) {
+  const lockText = fs.readFileSync(lockPath, "utf8")
+  const escaped = crateName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const nextLock = lockText.replace(
+    new RegExp(`(\\[\\[package\\]\\]\\nname = "${escaped}"\\nversion = ")[^"]+(")`),
+    `$1${version}$2`
+  )
+  fs.writeFileSync(lockPath, nextLock)
+}
+
 const tauriConfig = JSON.parse(fs.readFileSync(tauriPath, "utf8"))
 tauriConfig.version = version
 fs.writeFileSync(tauriPath, JSON.stringify(tauriConfig, null, 2) + "\n")
 
-console.log(`Synced Cargo.toml and tauri.conf.json to version ${version}`)
+console.log(`Synced Cargo.toml, Cargo.lock and tauri.conf.json to version ${version}`)
