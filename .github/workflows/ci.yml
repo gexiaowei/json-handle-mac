@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - name: Set up pnpm
+        run: |
+          corepack enable
+          corepack prepare --activate
+      - run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm lint
+      - name: Type-check and build
+        run: pnpm build
+      - name: Check site script syntax
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess, tempfile
+          text = pathlib.Path("site/index.html").read_text(encoding="utf-8")
+          blocks = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)</script>", text, flags=re.I)
+          for i, block in enumerate(blocks):
+              if not block.strip():
+                  continue
+              with tempfile.NamedTemporaryFile("w", suffix=f"-site-{i}.js", encoding="utf-8") as tmp:
+                  tmp.write(block)
+                  tmp.flush()
+                  subprocess.run(["node", "--check", tmp.name], check=True)
+          print(f"Checked {len(blocks)} inline script block(s).")
+          PY
+
+  tauri:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Prepare frontend dist placeholder
+        run: mkdir -p dist && touch dist/index.html
+      - name: cargo check
+        working-directory: src-tauri
+        run: cargo check --locked

@@ -2,52 +2,109 @@ name: Release macOS app
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-macos:
-    runs-on: macos-latest
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: macos-15
+    timeout-minutes: 75
+    environment: release
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          node-version: 20
-          cache: "pnpm"
+          persist-credentials: false
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+
+      - id: version
+        name: Validate version
+        run: |
+          pkg="$(node -p "require('./package.json').version")"
+          conf="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          [[ "$pkg" == "$conf" ]] || { echo "::error::package.json ($pkg) and tauri.conf.json ($conf) differ"; exit 1; }
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Tag must look like v1.2.3"; exit 1; }
+            [[ "${GITHUB_REF_NAME#v}" == "$pkg" ]] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $pkg"; exit 1; }
+          fi
+          echo "version=$pkg" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pnpm and Rust target
+        run: |
+          corepack enable
+          corepack prepare --activate
+          rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
-      - name: Build Tauri app (macOS)
-        run: pnpm run tauri:build
+      - name: Build, sign, notarize and package
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ steps.version.outputs.version }}
+          REQUIRE_SIGNING: ${{ github.ref_type == 'tag' && '1' || '0' }}
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: ./scripts/release-macos.sh
 
-      - name: Package .app
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: kakko-${{ matrix.arch }}
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: kakko-*
+          merge-multiple: true
+          path: dist
+
+      - name: Checksums
+        working-directory: dist
         run: |
-          APP_PATH="src-tauri/target/release/bundle/macos"
-          APP_NAME=$(ls "$APP_PATH" | grep ".app$" | head -n 1)
-          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH/$APP_NAME" "JSON-Handle-${{ github.ref_name }}.zip"
+          sha256sum *.dmg *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: JSON-Handle-${{ github.ref_name }}
-          path: JSON-Handle-${{ github.ref_name }}.zip
-
-      - name: Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: JSON-Handle-${{ github.ref_name }}.zip
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "Kakko $GITHUB_REF_NAME" dist/*.dmg dist/*.zip dist/SHA256SUMS.txt
