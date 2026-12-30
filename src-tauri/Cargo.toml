@@ -1,12 +1,12 @@
 [package]
-name = "json-handle"
+name = "kakko"
 version = "0.1.10"
-description = "A local JSON Handle app built with Tauri"
+description = "Kakko - a lossless JSON workbench for macOS"
 authors = ["gexiaowei"]
 edition = "2021"
 
 [lib]
-name = "json_handle_lib"
+name = "kakko_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

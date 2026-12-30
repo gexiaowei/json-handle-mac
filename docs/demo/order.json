@@ -1,0 +1,51 @@
+{
+  "code": 0,
+  "message": "ok",
+  "traceId": "8f3c2a91d7e44b0a",
+  "data": {
+    "orderId": 1876543210987654321,
+    "userId": 9007199254740993,
+    "status": "PAID",
+    "createdAt": "2026-12-30T09:41:00+08:00",
+    "amount": {
+      "currency": "CNY",
+      "total": 1299.00,
+      "discount": 100.50,
+      "payable": 1198.50
+    },
+    "buyer": {
+      "nickname": "Kakko",
+      "vip": true,
+      "level": 7,
+      "tags": ["early-adopter", "beta"]
+    },
+    "items": [
+      {
+        "skuId": 7234098712340987123,
+        "title": "Mechanical Keyboard 75%",
+        "price": 899.00,
+        "quantity": 1,
+        "attrs": { "switch": "Brown", "layout": "ANSI" }
+      },
+      {
+        "skuId": 7234098712340987456,
+        "title": "Keycap Set — Sakura",
+        "price": 400.00,
+        "quantity": 1,
+        "attrs": { "profile": "Cherry", "material": "PBT" }
+      }
+    ],
+    "shipping": {
+      "carrier": "SF Express",
+      "trackingNo": "SF1402873650214",
+      "address": {
+        "province": "Zhejiang",
+        "city": "Hangzhou",
+        "detail": "No. 1 Wensan Road"
+      },
+      "deliveredAt": null
+    },
+    "coupon": null,
+    "remark": ""
+  }
+}

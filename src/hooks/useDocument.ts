@@ -12,7 +12,7 @@ import {
 } from "@/lib/lossless-json";
 
 export const SAMPLE_JSON = `{
-  "name": "JSON Handle",
+  "name": "Kakko",
   "platform": "macOS",
   "features": [
     "Lossless 64-bit & BigInt support",
@@ -118,7 +118,7 @@ export function useDocument() {
   useEffect(() => {
     const baseName = getFileBaseName(doc.activeFile) ?? "Untitled.json";
     const prefix = isDirty ? "● " : "";
-    const title = `${prefix}${baseName} — JSON Handle`;
+    const title = `${prefix}${baseName} — Kakko`;
     document.title = title;
 
     if ("__TAURI_INTERNALS__" in window) {

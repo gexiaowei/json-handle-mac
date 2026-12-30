@@ -3,8 +3,9 @@ use tauri::{Emitter, Manager, Wry};
 
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://github.com/gexiaowei/json-handle-mac/releases")
-        || url == "https://github.com/gexiaowei/json-handle-mac")
+    if !(url.starts_with("https://github.com/gexiaowei/kakko/releases")
+        || url == "https://github.com/gexiaowei/kakko"
+        || url == "https://referenceerror.xyz/kakko/")
     {
         return Err("Blocked unsupported external URL".into());
     }
@@ -53,8 +54,8 @@ pub fn run() {
 }
 
 fn build_menu(app: &tauri::AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
-    let app_sub = Submenu::new(app, "JSON Handle", true)?;
-    let about_item = MenuItem::with_id(app, "app_about", "About JSON Handle", true, None::<&str>)?;
+    let app_sub = Submenu::new(app, "Kakko", true)?;
+    let about_item = MenuItem::with_id(app, "app_about", "About Kakko", true, None::<&str>)?;
     let check_updates_item =
         MenuItem::with_id(app, "app_check_updates", "Check for Updates...", true, None::<&str>)?;
     let settings_item =
@@ -65,11 +66,11 @@ fn build_menu(app: &tauri::AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     app_sub.append(&PredefinedMenuItem::separator(app)?)?;
     app_sub.append(&settings_item)?;
     app_sub.append(&PredefinedMenuItem::separator(app)?)?;
-    app_sub.append(&PredefinedMenuItem::hide(app, Some("Hide JSON Handle"))?)?;
+    app_sub.append(&PredefinedMenuItem::hide(app, Some("Hide Kakko"))?)?;
     app_sub.append(&PredefinedMenuItem::hide_others(app, Some("Hide Others"))?)?;
     app_sub.append(&PredefinedMenuItem::show_all(app, Some("Show All"))?)?;
     app_sub.append(&PredefinedMenuItem::separator(app)?)?;
-    app_sub.append(&PredefinedMenuItem::quit(app, Some("Quit JSON Handle"))?)?;
+    app_sub.append(&PredefinedMenuItem::quit(app, Some("Quit Kakko"))?)?;
 
     let file_new = MenuItem::with_id(app, "file_new", "New", true, Some("CmdOrCtrl+N"))?;
     let file_open = MenuItem::with_id(app, "file_open", "Open...", true, Some("CmdOrCtrl+O"))?;
