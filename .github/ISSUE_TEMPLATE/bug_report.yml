@@ -1,0 +1,31 @@
+name: Bug report / 问题反馈
+description: Something does not work as expected / 功能异常或崩溃
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / 发生了什么？
+      description: Steps to reproduce, expected vs actual result. / 复现步骤、期望结果与实际结果。
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Sample JSON (optional) / 示例 JSON（可选）
+      description: Please remove any sensitive data. / 请先去除敏感信息。
+      render: json
+  - type: input
+    id: version
+    attributes:
+      label: Kakko version / 版本
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and chip / 系统版本与芯片
+      placeholder: "macOS 15.2, Apple M3"
+    validations:
+      required: true
