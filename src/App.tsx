@@ -19,8 +19,12 @@ import {
   getFileBaseName,
   openFileFromBrowser,
   saveFileToBrowser,
-   useDocument,
+  useDocument,
 } from "@/hooks/useDocument";
+import {
+  INPUT_HISTORY_EVENT,
+  type InputHistoryAction,
+} from "@/hooks/useFieldHistory";
 import { useTheme, type ThemeMode } from "@/hooks/useTheme";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import {
@@ -73,6 +77,48 @@ function readInitialSplit(): number {
   return 48;
 }
 
+function isMinifiedSource(text: string): boolean {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text.charCodeAt(start) <= 32) start += 1;
+  while (end > start && text.charCodeAt(end - 1) <= 32) end -= 1;
+  const nl = text.indexOf("\n", start);
+  return nl === -1 || nl >= end;
+}
+
+function getSecondaryEditableTarget(
+  primaryEditor: HTMLTextAreaElement | null,
+): HTMLElement | null {
+  const active = document.activeElement;
+  if (!active || active === primaryEditor) {
+    return null;
+  }
+  if (
+    active instanceof HTMLInputElement ||
+    active instanceof HTMLTextAreaElement
+  ) {
+    return !active.readOnly && !active.disabled ? active : null;
+  }
+  if (active instanceof HTMLElement && active.isContentEditable) {
+    return active;
+  }
+  return null;
+}
+
+function dispatchSecondaryInputHistory(
+  target: HTMLElement,
+  action: InputHistoryAction,
+): void {
+  const event = new CustomEvent<InputHistoryAction>(INPUT_HISTORY_EVENT, {
+    detail: action,
+    cancelable: true,
+  });
+  target.dispatchEvent(event);
+  if (!event.defaultPrevented) {
+    document.execCommand(action);
+  }
+}
+
 export default function App() {
   const [locale, setLocaleState] = useState<Locale>(getInitialLocale);
   const t = translations[locale];
@@ -83,6 +129,7 @@ export default function App() {
 
   const {
     source,
+    debouncedSource,
     activeFile,
     parseState,
     isDirty,
@@ -188,9 +235,15 @@ export default function App() {
     }
   }, [parseState, source.length]);
 
+  const resolveCurrentParseState = useCallback(
+    () =>
+      source === debouncedSource ? parseState : parseLosslessJson(source),
+    [debouncedSource, parseState, source],
+  );
+
   const applyFormatOrMinify = useCallback(
     (space?: number) => {
-      const result = parseLosslessJson(source);
+      const result = resolveCurrentParseState();
       if (!result.valid) {
         flashStatus(`${t.statusInvalid}: ${result.error}`);
         return;
@@ -202,7 +255,7 @@ export default function App() {
         2400,
       );
     },
-    [commitTransformation, flashStatus, source, t],
+    [commitTransformation, flashStatus, resolveCurrentParseState, t],
   );
 
   const openDocumentContents = useCallback(
@@ -228,7 +281,7 @@ export default function App() {
 
   const performSave = useCallback(
     async (forceSaveAs = false): Promise<boolean> => {
-      const result = parseLosslessJson(source);
+      const result = resolveCurrentParseState();
       if (!result.valid) {
         flashStatus(`${t.cannotSaveInvalid}: ${result.error}`);
         return false;
@@ -275,7 +328,7 @@ export default function App() {
         return false;
       }
     },
-    [activeFile, flashStatus, markSaved, source, t],
+    [activeFile, flashStatus, markSaved, resolveCurrentParseState, source, t],
   );
 
   const guardUnsaved = useCallback(
@@ -344,6 +397,24 @@ export default function App() {
     }
   }, [flashStatus, redo, t.redo]);
 
+  const handleMenuUndo = useCallback(() => {
+    const secondary = getSecondaryEditableTarget(editorRef.current);
+    if (secondary) {
+      dispatchSecondaryInputHistory(secondary, "undo");
+      return;
+    }
+    handleUndo();
+  }, [handleUndo]);
+
+  const handleMenuRedo = useCallback(() => {
+    const secondary = getSecondaryEditableTarget(editorRef.current);
+    if (secondary) {
+      dispatchSecondaryInputHistory(secondary, "redo");
+      return;
+    }
+    handleRedo();
+  }, [handleRedo]);
+
   const handleExpandAll = useCallback(() => {
     if (!treeModel) return;
     setExpandedIds(new Set(treeModel.branchIds));
@@ -409,11 +480,6 @@ export default function App() {
     [flashStatus, t.copiedValue],
   );
 
-  const isSourceMinified = useMemo(
-    () => !source.trim().includes("\n"),
-    [source],
-  );
-
   const handleApplyNodeEdit = useCallback(
     (path: JsonPath, nextValue: JsonValue) => {
       if (!parseState.valid) return;
@@ -424,7 +490,7 @@ export default function App() {
       }
       const nextSource = stringifyLosslessJson(
         result.value,
-        isSourceMinified ? undefined : indentSize,
+        isMinifiedSource(source) ? undefined : indentSize,
       );
       commitTransformation(nextSource);
       flashStatus(
@@ -432,14 +498,7 @@ export default function App() {
         2800,
       );
     },
-    [
-      commitTransformation,
-      flashStatus,
-      indentSize,
-      isSourceMinified,
-      parseState,
-      t,
-    ],
+    [commitTransformation, flashStatus, indentSize, parseState, source, t],
   );
 
   const handleDeleteNode = useCallback(
@@ -452,7 +511,7 @@ export default function App() {
       }
       const nextSource = stringifyLosslessJson(
         result.value,
-        isSourceMinified ? undefined : indentSize,
+        isMinifiedSource(source) ? undefined : indentSize,
       );
       commitTransformation(nextSource);
       if (selectedPath && isAncestorOrSelfPath(node.path, selectedPath)) {
@@ -467,28 +526,46 @@ export default function App() {
       commitTransformation,
       flashStatus,
       indentSize,
-      isSourceMinified,
       parseState,
       selectedPath,
+      source,
       t,
     ],
   );
 
-  // Menu actions & keyboard shortcuts
+  // Menu actions & Tauri window event bridges
   const actionsRef = useRef<Record<string, () => void>>({});
+  const tauriBridgeRef = useRef<{
+    isDirty: boolean;
+    flashStatus: (msg: string, autoClearMs?: number) => void;
+    guardUnsaved: (action: () => void) => void;
+    openDocumentContents: (contents: string, filePath: string | null) => void;
+  }>({
+    isDirty,
+    flashStatus,
+    guardUnsaved,
+    openDocumentContents,
+  });
+
   useEffect(() => {
+    tauriBridgeRef.current = {
+      isDirty,
+      flashStatus,
+      guardUnsaved,
+      openDocumentContents,
+    };
     actionsRef.current = {
       file_new: handleNewFile,
       file_open: () => void handleOpenFile(),
       file_save: () => void performSave(false),
       file_save_as: () => void performSave(true),
-      edit_undo: handleUndo,
-      edit_redo: handleRedo,
+      edit_undo: handleMenuUndo,
+      edit_redo: handleMenuRedo,
       edit_search: focusSearch,
       edit_format: () => applyFormatOrMinify(indentSize),
       edit_minify: () => applyFormatOrMinify(),
       edit_validate: () => {
-        const res = parseLosslessJson(source);
+        const res = resolveCurrentParseState();
         flashStatus(
           res.valid ? t.jsonIsValid : `${t.statusInvalid}: ${res.error}`,
           2600,
@@ -507,6 +584,7 @@ export default function App() {
 
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
+    let cancelled = false;
     let unlistenMenu: (() => void) | null = null;
     let unlistenDrop: (() => void) | null = null;
     let unlistenClose: (() => void) | null = null;
@@ -514,13 +592,17 @@ export default function App() {
     listen<string>("menu-action", (event) => {
       actionsRef.current[event.payload]?.();
     }).then((fn) => {
-      unlistenMenu = fn;
+      if (cancelled) {
+        fn();
+      } else {
+        unlistenMenu = fn;
+      }
     });
 
     import("@tauri-apps/api/window")
       .then(async ({ getCurrentWindow }) => {
         const win = getCurrentWindow();
-        unlistenDrop = await win.onDragDropEvent(async (event) => {
+        const dropUnlisten = await win.onDragDropEvent(async (event) => {
           if (event.payload.type === "over" || event.payload.type === "enter") {
             setIsDraggingFile(true);
           } else if (event.payload.type === "leave") {
@@ -532,33 +614,46 @@ export default function App() {
             try {
               const { readTextFile } = await import("@tauri-apps/plugin-fs");
               const text = await readTextFile(droppedPath);
-              guardUnsaved(() => openDocumentContents(text, droppedPath));
+              tauriBridgeRef.current.guardUnsaved(() =>
+                tauriBridgeRef.current.openDocumentContents(text, droppedPath),
+              );
             } catch (err) {
               const msg = err instanceof Error ? err.message : "Drop failed";
-              flashStatus(`Open failed: ${msg}`);
+              tauriBridgeRef.current.flashStatus(`Open failed: ${msg}`);
             }
           }
         });
+        if (cancelled) {
+          dropUnlisten();
+          return;
+        }
+        unlistenDrop = dropUnlisten;
 
-        unlistenClose = await win.onCloseRequested((event) => {
-          if (isDirty) {
+        const closeUnlisten = await win.onCloseRequested((event) => {
+          if (tauriBridgeRef.current.isDirty) {
             event.preventDefault();
             setPendingAction(() => () => {
               void win.destroy();
             });
           }
         });
+        if (cancelled) {
+          closeUnlisten();
+          return;
+        }
+        unlistenClose = closeUnlisten;
       })
       .catch(() => {
         // ignore in browser mode
       });
 
     return () => {
+      cancelled = true;
       unlistenMenu?.();
       unlistenDrop?.();
       unlistenClose?.();
     };
-  }, [flashStatus, guardUnsaved, isDirty, openDocumentContents]);
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -613,12 +708,7 @@ export default function App() {
       }
 
       if (key === "z" && !event.altKey) {
-        const activeTag = document.activeElement?.tagName;
-        // Skip global undo when typing inside secondary inputs (search / node editor)
-        if (
-          (activeTag === "INPUT" || activeTag === "TEXTAREA") &&
-          document.activeElement !== editorRef.current
-        ) {
+        if (getSecondaryEditableTarget(editorRef.current)) {
           return;
         }
         event.preventDefault();
@@ -709,6 +799,11 @@ export default function App() {
     }
     return { path: ROOT_PATH, value: parseState.value };
   }, [parseState, selectedPath]);
+
+  const canSaveUnsavedDialog = useMemo(
+    () => (pendingAction !== null ? resolveCurrentParseState().valid : false),
+    [pendingAction, resolveCurrentParseState],
+  );
 
   const topLevelSummary = useMemo(() => {
     if (!parseState.valid) return "invalid";
@@ -952,7 +1047,7 @@ export default function App() {
 
       <UnsavedChangesDialog
         open={pendingAction !== null}
-        canSave={parseLosslessJson(source).valid}
+        canSave={canSaveUnsavedDialog}
         onCancel={() => setPendingAction(null)}
         onDiscard={() => {
           const act = pendingAction;

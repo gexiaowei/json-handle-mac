@@ -16,6 +16,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useFieldHistory } from "@/hooks/useFieldHistory";
 import type { TranslationDict } from "@/lib/i18n";
 import { formatJsonPath, type JsonPath } from "@/lib/json-path";
 import {
@@ -92,7 +93,12 @@ export function TreePane({
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(520);
 
-  const [searchQuery, setSearchQuery] = useState("");
+  const {
+    value: searchQuery,
+    setFromTyping: setSearchQueryFromTyping,
+    commitDiscrete: commitSearchQuery,
+    handleHistoryKeyDown: handleSearchHistoryKeyDown,
+  } = useFieldHistory("", searchInputRef);
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [searchScope, setSearchScope] = useState<SearchScope>("all");
   const [searchRegex, setSearchRegex] = useState(false);
@@ -404,16 +410,20 @@ export function TreePane({
             ref={searchInputRef}
             value={searchQuery}
             onChange={(event) => {
-              setSearchQuery(event.currentTarget.value);
+              setSearchQueryFromTyping(event.currentTarget.value);
               setMatchCursor(0);
             }}
             onKeyDown={(event) => {
+              if (handleSearchHistoryKeyDown(event)) {
+                setMatchCursor(0);
+                return;
+              }
               if (event.key === "Enter") {
                 event.preventDefault();
                 navigateMatch(event.shiftKey ? -1 : 1);
               } else if (event.key === "Escape") {
                 if (searchQuery) {
-                  setSearchQuery("");
+                  commitSearchQuery("");
                 } else {
                   event.currentTarget.blur();
                 }
@@ -426,7 +436,7 @@ export function TreePane({
           {searchQuery ? (
             <button
               type="button"
-              onClick={() => setSearchQuery("")}
+              onClick={() => commitSearchQuery("")}
               aria-label={t.clearSearch}
               title={t.clearSearch}
               className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -790,22 +800,30 @@ function NodeEditorForm({
   textareaRef,
   onApply,
 }: NodeEditorFormProps) {
-  const [mode, setMode] = useState<"json" | "text">("json");
-  const [draft, setDraft] = useState(initialJson);
+  const {
+    value: editorState,
+    setFromTyping: setEditorFromTyping,
+    commitDiscrete: commitEditorDiscrete,
+    handleHistoryKeyDown: handleNodeHistoryKeyDown,
+  } = useFieldHistory<{ mode: "json" | "text"; draft: string }>(
+    { mode: "json", draft: initialJson },
+    textareaRef,
+  );
+  const { mode, draft } = editorState;
 
   const switchMode = (nextMode: "json" | "text") => {
     if (nextMode === mode) return;
     if (nextMode === "text") {
       const parsed = parseLosslessJson(draft);
+      let nextDraft = draft;
       if (parsed.valid && typeof parsed.value === "string") {
-        setDraft(parsed.value);
+        nextDraft = parsed.value;
       } else if (typeof node.value === "string" && draft === initialJson) {
-        setDraft(node.value);
+        nextDraft = node.value;
       }
-      setMode("text");
+      commitEditorDiscrete({ mode: "text", draft: nextDraft });
     } else {
-      setDraft(JSON.stringify(draft));
-      setMode("json");
+      commitEditorDiscrete({ mode: "json", draft: JSON.stringify(draft) });
     }
   };
 
@@ -906,8 +924,13 @@ function NodeEditorForm({
       <textarea
         ref={textareaRef}
         value={draft}
-        onChange={(event) => setDraft(event.currentTarget.value)}
+        onChange={(event) =>
+          setEditorFromTyping({ mode, draft: event.currentTarget.value })
+        }
         onKeyDown={(event) => {
+          if (handleNodeHistoryKeyDown(event)) {
+            return;
+          }
           if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
             event.preventDefault();
             handleSubmit();
@@ -939,8 +962,7 @@ function NodeEditorForm({
             className="h-7 px-2 text-xs"
             disabled={!hasChanges}
             onClick={() => {
-              setMode("json");
-              setDraft(initialJson);
+              commitEditorDiscrete({ mode: "json", draft: initialJson });
             }}
           >
             <RotateCcw className="h-3 w-3" />

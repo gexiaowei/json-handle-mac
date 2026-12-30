@@ -241,6 +241,7 @@ export function useDocument() {
 
   return {
     source: doc.source,
+    debouncedSource,
     activeFile: doc.activeFile,
     parseState,
     isDirty,
